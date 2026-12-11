@@ -4,7 +4,7 @@
 
 Create, edit, validate, preview, and render saved [Shotcut](https://www.shotcut.org/) projects through your AI assistant. The result stays an editable `.mlt` timeline, with transactional writes that protect the project as you work.
 
-[Demonstration](#demonstration) · [Quick start](#quick-start) · [Documentation](#documentation) · [Website](https://matrodrigs.github.io/shotcut-mcp/)
+[Demonstration](#demonstration) · [Quick start](#quick-start) · [Documentation](#documentation) · [Migrating from 1.x](docs/migration-v2.md) · [Website](https://matrodrigs.github.io/shotcut-mcp/)
 
 ## Demonstration
 
@@ -79,6 +79,7 @@ See [all limitations](docs/reference.md#limitations) for speed-map boundaries an
 | Guide | What you will find |
 | --- | --- |
 | [Installation](docs/installation.md) | Client setup, requirements, and readiness checks |
+| [Migration to 2.0](docs/migration-v2.md) | Changes to client requests, compact responses and error handling |
 | [Workflow and examples](docs/workflows.md) | From an edit request to visual review and delivery |
 | [Technical reference](docs/reference.md) | Capabilities, tools, presets, configuration, and safety |
 | [Behavioral specification](docs/spec.md) | Detailed contracts and compatibility boundaries |

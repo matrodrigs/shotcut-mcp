@@ -59,6 +59,8 @@ Clients receive full JSON schemas, operation examples, revision requirements, st
 
 For `tools/list`, follow `nextCursor` as the next request's `cursor` until absent. If a single tool cannot fit the configured message limit, the error includes `minimum_bytes`. For an edit, pass its name as `operation` to `shotcut_capabilities` to get one example and all accepted fields.
 
+See [migrating to 2.0](migration-v2.md) for combinations that now fail validation. Check `error.data` for JSON-RPC failures. For `result.isError=true`, read `structuredContent` or parse the first text block as JSON on older clients. Use `error_code` and `recommended_action` to choose a recovery step.
+
 ## Project inspection
 
 `inspect_project` returns a bounded view of saved state. Use `track` to select a track by name or ID and `in_frame`/`out_frame` to select items overlapping a zero-based inclusive timeline interval. `offset` and `limit` select pages, with a default limit of 100 and a maximum of 500. Pass the inspected `expected_revision` on later pages to reject a changed project instead of combining revisions.
@@ -67,7 +69,9 @@ For `tools/list`, follow `nextCursor` as the next request's `cursor` until absen
 
 The default `detail: "full"` keeps nested filter lists and their properties with each returned track or item. `detail: "summary"` preserves identifiers and timing while clearing notes, captions, property bags, and subtitle text. Use summary mode or a smaller page when a detailed inspection exceeds the message budget.
 
-Successful create and edit calls normally include the updated project; restores return revision, backup, and validation details. If a successful response would exceed the MCP message budget, the server returns a compact receipt with the tool's success flag (`created`, `edited`, or `restored`) set to true, the saved `revision`, `result_truncated: true`, and `recommended_tool: "inspect_project"`. Paths, backup details, and operation results are included only when they fit. Reinspect the relevant scope to obtain item references for the new revision; do not repeat the committed mutation because its snapshot was omitted.
+Successful `create_project` and `edit_project` calls include the updated project by default. Pass `detail="summary"` to skip building the snapshot and keep the saved revision, validation, backup information and operation results. Edits also keep `item_bindings`. Restores return revision, backup and validation details.
+
+If a successful response would exceed the MCP message budget, the server returns a compact receipt with the tool's success flag (`created`, `edited`, or `restored`) set to true, the saved `revision`, `result_truncated: true`, and `recommended_tool: "inspect_project"`. Paths, backup details, and operation results are included only when they fit. Reinspect the relevant scope to obtain item references for the new revision; do not repeat the committed mutation because its snapshot was omitted.
 
 For large projects, request `detail: "summary"` on `plan_project_edit` or `validate_project` to skip the full snapshot and XML diff. Look at `changes` for duration, gaps and entry positions by track. `affected_track_count` includes tracks beyond the first 50 rows. A full response that exceeds the message budget can return a summary marked `result_truncated: true`. These two calls never save changes.
 
@@ -112,7 +116,9 @@ Before starting a job, pass `export` to `validate_project` with the proposed `ou
 
 Request a complete project, a precise frame range, or a named range marker. See the [workflow](workflows.md#recommended-workflow) for export authorization and progress updates. The durable supervisor lets you check progress or cancel after the MCP client restarts. By default, up to two durable renders can be active in the same user's shared job store. When capacity is reached, inspect `list_render_jobs` and wait or cancel a job before retrying; new requests are rejected rather than queued. This limit is separate from concurrent MCP calls.
 
-`start_render` accepts the inspected `expected_revision` and captures the saved project once into a sibling `<project>.render-<job_id>.mlt` file before the worker starts. Melt reads only this immutable snapshot. FFprobe checks the staged output before publication. Wait for `render_status` to reach a terminal state. With `delivery_complete: true`, current clients receive links to the rendered media and editable project, and older clients receive paths. A historical `completed` job can lose delivery if either artifact changed, disappeared or predates identity tracking. Read `status_note` and `delivery_action`. Verify both paths and use a fresh destination for a new authorized export.
+`start_render` accepts the inspected `expected_revision` and captures the saved project once into a sibling `<project>.render-<job_id>.mlt` file before the worker starts. Melt reads only this immutable snapshot. FFprobe checks the staged output before publication. Wait for `render_status` to reach a terminal state. Use `detail="summary"` when polling for progress, ETA and verified artifacts. It sets `log_tail` to `null`. Use full detail for logs and diagnosis.
+
+With `delivery_complete: true`, current clients receive links to the rendered media and editable project, and older clients receive paths. A historical `completed` job can lose delivery if either artifact changed, disappeared or predates identity tracking. Read `status_note` and `delivery_action`. Verify both paths and use a fresh destination for a new authorized export.
 
 HDR presets use verified 10-bit software encoders; codec and hardware availability still depend on the local build. Preview and final outputs are written transactionally and replace their destination only after the new file completes successfully.
 

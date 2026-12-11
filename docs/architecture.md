@@ -85,6 +85,7 @@ Storage supplies native OS locks for project transactions and durable render adm
 
 ## Consistency boundaries
 
+- The server caches one immutable encoded tool catalog per protocol revision and decodes only the requested page. Edit validation reuses the operation definitions exposed by `shotcut_capabilities`, which returns a copy of each focused schema.
 - The document owns mutable XML and timeline timing. Appends reuse accumulated playlist durations. Other edits invalidate cached state before it can be reused. `timeline_items` excludes the empty-track placeholder from reads and range edits while keeping it in XML.
 - A projection may reuse a path lookup only within a single read. A preview takes its timing and source bytes from the same revision. Project writes and output promotion perform their own checks at publication time.
 - The transaction layer reads authorized SRT files. The subtitle module handles timing and cue text without filesystem access. The document updates only the selected feed and requested style fields.
