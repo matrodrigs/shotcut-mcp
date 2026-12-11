@@ -7,12 +7,12 @@
     "url": "https://github.com/matrodrigs/shotcut-mcp",
     "source": "github"
   },
-  "version": "1.7.0",
+  "version": "1.8.0",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/matrodrigs/shotcut-mcp/releases/download/v1.7.0/shotcut-mcp-1.7.0.mcpb",
-      "fileSha256": "78011630eba4465f6988a4c7d1d096b5d3e574069d1c61cbcfa29b0239f6b2e9",
+      "identifier": "https://github.com/matrodrigs/shotcut-mcp/releases/download/v1.8.0/shotcut-mcp-1.8.0.mcpb",
+      "fileSha256": "2226e4495f84cabb7ba7016e447d1a6c002b46e7ce9c85b1f80ef0e2f6e6e433",
       "transport": {
         "type": "stdio"
       }
