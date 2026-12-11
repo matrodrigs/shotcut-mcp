@@ -20,6 +20,7 @@ from .missing_media import MediaProbeError, diagnose_missing_resources
 from .platform import (
     enforce_project_resource_policy,
     expand_path,
+    is_managed_preview,
     list_services,
     render_media_contact_sheet,
     render_preview,
@@ -376,21 +377,29 @@ def create_project(arguments: dict[str, object]) -> dict[str, object]:
     tracks = arguments.get("tracks", [])
     if not is_array(tracks):
         raise ToolError("tracks must be a list.")
-    results: list[dict[str, object]] = []
-    for track in tracks:
-        if not is_object(track):
-            raise ToolError("Each track must be an object.")
-        results.append(document.add_track({"op": "add_track", **track}))
     clips = arguments.get("clips", [])
     if not is_array(clips):
         raise ToolError("clips must be a list.")
+    if len(tracks) + len(clips) > MAX_OPERATIONS:
+        raise ToolError(
+            f"Creation accepts at most {MAX_OPERATIONS} tracks and clips combined. Add more in edit_project batches."
+        )
+    results: list[dict[str, object]] = []
+    for track in tracks:
+        if cancellation_requested():
+            raise RequestCancelled()
+        if not is_object(track):
+            raise ToolError("Each track must be an object.")
+        results.append(document.add_track({"op": "add_track", **track}))
     for clip in clips:
+        if cancellation_requested():
+            raise RequestCancelled()
         if not is_object(clip):
             raise ToolError("Each clip must be an object.")
         operation = _authorize_operation_paths(
             {"op": "add_clip", "track": "V1", **clip}
         )
-        results.append(document.add_clip(operation))
+        results.append(_media_result(operation, document.add_clip(operation)))
     document.update_main_duration()
     saved = _write_validated(
         document,
@@ -405,6 +414,17 @@ def create_project(arguments: dict[str, object]) -> dict[str, object]:
         "operation_results": results,
         "project": document.snapshot(),
     }
+
+
+def _media_result(
+    operation: dict[str, object], result: dict[str, object]
+) -> dict[str, object]:
+    source = operation.get("path") or operation.get("to")
+    if isinstance(source, str) and is_managed_preview(Path(source)):
+        result["warnings"] = [
+            "This source is a temporary managed preview. Save a permanent copy and relink it before the next preview."
+        ]
+    return result
 
 
 def _authorize_operation_paths(operation: dict[str, object]) -> dict[str, object]:
@@ -486,7 +506,9 @@ def _build_edit_candidate(arguments: dict[str, object]) -> EditCandidate:
             if not is_object(raw_operation):
                 raise ToolError("Each operation must be an object.")
             operation = _authorize_operation_paths(raw_operation)
-            results.append(document.apply_operation(operation))
+            results.append(
+                _media_result(operation, document.apply_operation(operation))
+            )
             report_progress(
                 index + 1,
                 progress_total,

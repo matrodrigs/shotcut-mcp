@@ -6,13 +6,19 @@ import json
 import os
 import re
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from shotcut_mcp.errors import ToolError
-from shotcut_mcp.project import ProjectDocument, edit_project, plan_project_edit
-from shotcut_mcp.protocol import schema_errors
+from shotcut_mcp.errors import RequestCancelled, ToolError
+from shotcut_mcp.project import (
+    ProjectDocument,
+    create_project,
+    edit_project,
+    plan_project_edit,
+)
+from shotcut_mcp.protocol import request_cancellation, schema_errors
 from shotcut_mcp.server import ProtocolSession, handle_request, serve, write_message
 from shotcut_mcp.silence import plan_silence_cuts
 from shotcut_mcp.storage import managed_preview_path
@@ -83,6 +89,55 @@ class ProjectViewTests(unittest.TestCase):
             },
             ProtocolSession(protocol_version=version),
         )
+
+    def test_creation_stops_between_sources_without_saving_a_partial_project(
+        self,
+    ) -> None:
+        event = threading.Event()
+        source = self.root / "preview.mp4"
+        source.touch()
+
+        def probe(_source):
+            event.set()
+            return {"format": {"duration": "1"}, "streams": []}
+
+        with (
+            request_cancellation(event),
+            patch("shotcut_mcp.project_document.probe_media_raw", side_effect=probe),
+            self.assertRaises(RequestCancelled),
+        ):
+            create_project(
+                {
+                    "project_path": str(self.path),
+                    "clips": [
+                        {"path": str(source)},
+                        {"path": str(self.root / "unreadable.mp4")},
+                    ],
+                }
+            )
+        self.assertFalse(self.path.exists())
+
+    def test_creation_warns_about_temporary_media_in_a_valid_receipt(self) -> None:
+        source = managed_preview_path(self.path, "review.mp4")
+        source.write_bytes(b"media")
+        with (
+            patch(
+                "shotcut_mcp.project_document.probe_media_raw",
+                return_value={"format": {"duration": "1"}, "streams": []},
+            ),
+            patch(
+                "shotcut_mcp.project.validate_project_file",
+                return_value={"valid": True, "return_code": 0, "diagnostic": None},
+            ),
+        ):
+            response = self.call(
+                "create_project",
+                {"project_path": str(self.path), "clips": [{"path": str(source)}]},
+            )
+        result = response["result"]["structuredContent"]
+        self.assertTrue(result["operation_results"][0]["warnings"])
+        schema = next(t["outputSchema"] for t in TOOLS if t["name"] == "create_project")
+        self.assertEqual(schema_errors(result, schema), [])
 
     def test_srt_import_partial_update_and_ripple_preserve_settings(self) -> None:
         revision = self.make_project(12)
