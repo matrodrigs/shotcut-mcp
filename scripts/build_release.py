@@ -40,9 +40,10 @@ def validate_python_requirement(manifest: dict[str, object]) -> None:
 def package_members() -> tuple[Path, ...]:
     """Return the complete, ordered runtime file set for the MCPB."""
 
-    package_files = tuple(sorted((ROOT / "shotcut_mcp").rglob("*.py")))
-    relative_package_files = tuple(path.relative_to(ROOT) for path in package_files)
-    return tuple(sorted((*STATIC_MEMBERS, *relative_package_files)))
+    package_files = (
+        path.relative_to(ROOT) for path in (ROOT / "shotcut_mcp").rglob("*.py")
+    )
+    return tuple(sorted((*STATIC_MEMBERS, *package_files), key=Path.as_posix))
 
 
 def release_notes(version: str) -> str:
@@ -68,7 +69,7 @@ def _zip_info(path: Path) -> zipfile.ZipInfo:
     info = zipfile.ZipInfo(path.as_posix(), FIXED_ZIP_TIME)
     info.create_system = 3
     info.external_attr = 0o100644 << 16
-    info.compress_type = zipfile.ZIP_DEFLATED
+    info.compress_type = zipfile.ZIP_STORED
     return info
 
 
@@ -133,18 +134,17 @@ def build_release(version: str, output_dir: Path) -> ReleaseArtifacts:
     output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     artifact = output_dir / f"shotcut-mcp-{version}.mcpb"
-    with zipfile.ZipFile(
-        artifact, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
-    ) as bundle:
+    with zipfile.ZipFile(artifact, "w") as bundle:
         for relative in members:
-            bundle.writestr(_zip_info(relative), (ROOT / relative).read_bytes())
+            content = (ROOT / relative).read_bytes().replace(b"\r\n", b"\n")
+            bundle.writestr(_zip_info(relative), content)
 
     names = verify_bundle(artifact, version)
     digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
     checksum = artifact.with_suffix(artifact.suffix + ".sha256")
-    checksum.write_text(f"{digest}  {artifact.name}\n", encoding="ascii")
+    checksum.write_text(f"{digest}  {artifact.name}\n", encoding="ascii", newline="\n")
     notes_path = output_dir / f"release-notes-{version}.md"
-    notes_path.write_text(notes, encoding="utf-8")
+    notes_path.write_text(notes, encoding="utf-8", newline="\n")
     return {
         "artifact": str(artifact),
         "checksum": str(checksum),

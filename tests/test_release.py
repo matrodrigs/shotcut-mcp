@@ -59,7 +59,7 @@ class ReleaseBundleTests(unittest.TestCase):
             self.assertEqual(first["digest"], second["digest"])
             expected = sorted(path.as_posix() for path in package_members())
             with zipfile.ZipFile(first_artifact) as bundle:
-                self.assertEqual(sorted(bundle.namelist()), expected)
+                self.assertEqual(bundle.namelist(), expected)
                 self.assertNotIn("server.json", bundle.namelist())
                 self.assertNotIn("tests/test_release.py", bundle.namelist())
                 self.assertNotIn(".claude-plugin/plugin.json", bundle.namelist())
@@ -74,6 +74,31 @@ class ReleaseBundleTests(unittest.TestCase):
             self._assert_stdio_tools(
                 [str(extracted / "scripts/shotcut_mcp_server.py")], root
             )
+
+    def test_release_bytes_match_across_checkouts_and_line_endings(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            builds = []
+            for name, ending in (("unix", b"\n"), ("windows", b"\r\n")):
+                checkout = Path(directory) / name
+                for member in (*package_members(), Path("CHANGELOG.md")):
+                    target = checkout / member
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    content = (ROOT / member).read_bytes().replace(b"\r\n", b"\n")
+                    target.write_bytes(content.replace(b"\n", ending))
+                (checkout / "shotcut_mcp" / "Alpha.py").write_bytes(b"x = 1" + ending)
+                with patch("scripts.build_release.ROOT", checkout):
+                    builds.append(build_release(self.version, checkout / "dist"))
+            first, second = builds
+            self.assertEqual(first["digest"], second["digest"])
+            for key in ("checksum", "notes"):
+                content = Path(first[key]).read_bytes()
+                self.assertEqual(content, Path(second[key]).read_bytes())
+                self.assertNotIn(b"\r\n", content)
+            with zipfile.ZipFile(first["artifact"]) as bundle:
+                self.assertEqual(bundle.namelist(), sorted(bundle.namelist()))
+                for member in bundle.infolist():
+                    self.assertEqual(member.compress_type, zipfile.ZIP_STORED)
+                    self.assertNotIn(b"\r\n", bundle.read(member))
 
     def test_claude_launchers_connect_from_their_documented_directories(self) -> None:
         with tempfile.TemporaryDirectory(prefix="shotcut plugin space ") as directory:
