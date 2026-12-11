@@ -3,4 +3,15 @@ set -eu
 
 repository_root=$(git rev-parse --show-toplevel)
 cd "$repository_root"
-exec python -B scripts/check_ci.py all
+
+supported='import sys; sys.exit(sys.version_info < (3, 10))'
+if python -c "$supported" >/dev/null 2>&1; then
+    exec python -B scripts/check_ci.py all
+elif py -3 -c "$supported" >/dev/null 2>&1; then
+    exec py -3 -B scripts/check_ci.py all
+elif python3 -c "$supported" >/dev/null 2>&1; then
+    exec python3 -B scripts/check_ci.py all
+fi
+
+printf '%s\n' 'Python 3.10+ is required. Check python, py -3 or python3 on PATH.' >&2
+exit 1
