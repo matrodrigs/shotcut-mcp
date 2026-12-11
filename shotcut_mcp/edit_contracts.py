@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import TypedDict
+from copy import deepcopy
+from typing import Literal, TypedDict
 
 from .project import EDIT_OPERATION_CONTRACTS, MAX_OPERATIONS
 from .protocol import JsonSchema, schema_errors
@@ -14,17 +15,6 @@ OperationSummary = TypedDict(
     },
     total=False,
 )
-OperationDetails = TypedDict(
-    "OperationDetails",
-    {
-        "required": list[str],
-        "optional": list[str],
-        "notes": str,
-        "schema": JsonSchema,
-        "example": dict[str, object],
-    },
-    total=False,
-)
 
 
 _Example = TypedDict("_Example", {"example": dict[str, object]})
@@ -32,6 +22,10 @@ _Example = TypedDict("_Example", {"example": dict[str, object]})
 
 class _OperationDefinition(OperationSummary, _Example):
     pass
+
+
+class OperationDetails(_OperationDefinition):
+    schema: JsonSchema
 
 
 _OPERATION_CATALOG_BASE: dict[str, _OperationDefinition] = {
@@ -73,7 +67,7 @@ _OPERATION_CATALOG_BASE: dict[str, _OperationDefinition] = {
             "caption",
             "image_duration_seconds",
         ],
-        "notes": "mode: insert|overwrite; omitting position_frame appends to the end",
+        "notes": "Omit position_frame to append. Use frames or seconds for each endpoint.",
     },
     "duplicate_item": {
         "example": {
@@ -118,7 +112,7 @@ _OPERATION_CATALOG_BASE: dict[str, _OperationDefinition] = {
             "level",
             "properties",
         ],
-        "notes": "generator: color|text|tone|noise",
+        "notes": "Text needs text and accepts properties. Color and text accept color. Only tone accepts frequency and level.",
     },
     "remove_item": {
         "example": {
@@ -149,9 +143,8 @@ _OPERATION_CATALOG_BASE: dict[str, _OperationDefinition] = {
             "ripple_markers",
         ],
         "notes": (
-            "Legacy in/out remains compatible. With edge+delta and ripple=true, "
-            "all_unlocked shifts every unlocked track, leaves locked tracks unchanged, "
-            "and rejects cross-track transition intersections; ripple_markers is opt-in."
+            "Use in_frame and/or out_frame, or edge with delta. Only a ripple edge "
+            "trim can shift all unlocked tracks. Moving markers is opt-in."
         ),
     },
     "roll_edit": {
@@ -243,7 +236,7 @@ _OPERATION_CATALOG_BASE: dict[str, _OperationDefinition] = {
             "out_frame",
             "properties",
         ],
-        "notes": "target: project|track|clip; animations/keyframes use MLT property strings.",
+        "notes": "Project needs no selector. Track needs track. Clip needs item_ref or track and item_index. Use MLT strings for animations.",
     },
     "update_filter": {
         "example": {"op": "update_filter", "filter_id": "filter0", "enabled": False},
@@ -444,26 +437,18 @@ if set(_OPERATION_CATALOG_BASE) != set(EDIT_OPERATION_CONTRACTS):
 def _operation_summary(name: str, base: OperationSummary) -> OperationSummary:
     """Project runtime selector/alias semantics into one public summary."""
 
-    summary: OperationSummary = {}
+    summary: OperationSummary = {"required": list(base.get("required", []))}
     if "notes" in base:
         summary["notes"] = base["notes"]
     contract = EDIT_OPERATION_CONTRACTS[name]
-    required = list(base.get("required", []))
     optional = list(base.get("optional", []))
     if contract.selector_field is not None:
-        for field in ("track", contract.selector_field, "item_ref"):
-            if field not in optional:
-                optional.append(field)
+        optional.extend(("track", contract.selector_field, "item_ref"))
         if contract.item_ref_target is None:
-            selector_note = (
-                f"Select with item_ref or legacy track+{contract.selector_field}."
-            )
-            current_note = summary.get("notes")
-            notes = [current_note] if isinstance(current_note, str) else []
-            summary["notes"] = " ".join([*notes, selector_note])
-    if contract.alias_target is not None and "as" not in optional:
+            selector = f"Select with item_ref or track and {contract.selector_field}."
+            summary["notes"] = f"{base.get('notes', '')} {selector}".strip()
+    if contract.alias_target is not None:
         optional.append("as")
-    summary["required"] = required
     if optional:
         summary["optional"] = optional
     return summary
@@ -490,6 +475,24 @@ CUE_FIELDS: dict[str, JsonSchema] = {
         "description": "Non-empty caption. Only single line breaks are allowed.",
     },
 }
+
+
+def _mlt_properties(
+    description: str, *reserved: str, allow_removal: bool = False
+) -> JsonSchema:
+    keys: JsonSchema = {"minLength": 1}
+    if reserved:
+        keys["not"] = {"enum": list(reserved)}
+    types = ["string", "number", "boolean"]
+    if allow_removal:
+        types.append("null")
+    return {
+        "type": "object",
+        "description": description,
+        "propertyNames": keys,
+        "additionalProperties": {"type": types},
+    }
+
 
 OPERATION_FIELD_SCHEMAS: dict[str, JsonSchema] = {
     "kind": {
@@ -547,13 +550,13 @@ OPERATION_FIELD_SCHEMAS: dict[str, JsonSchema] = {
     },
     "out_seconds": {
         "type": "number",
-        "minimum": 0,
+        "minimum": 0.001,
         "description": "Exclusive source end in seconds. At 30 fps, 1 ends on frame 29. Use out_frame for an inclusive end.",
     },
     "caption": {"type": "string", "description": "Shotcut clip caption."},
     "image_duration_seconds": {
         "type": "number",
-        "minimum": 0,
+        "minimum": 0.04,
         "description": "Still-image duration in seconds.",
     },
     "generator": {
@@ -577,11 +580,9 @@ OPERATION_FIELD_SCHEMAS: dict[str, JsonSchema] = {
         "description": "Tone frequency in hertz.",
     },
     "level": {"type": "number", "description": "Generator audio level."},
-    "properties": {
-        "type": "object",
-        "description": "MLT properties; animations use MLT property strings.",
-        "additionalProperties": True,
-    },
+    "properties": _mlt_properties(
+        "Scalar MLT properties. Use strings for animations.", "mlt_service"
+    ),
     "item_index": {
         "type": "integer",
         "minimum": 0,
@@ -649,11 +650,14 @@ OPERATION_FIELD_SCHEMAS: dict[str, JsonSchema] = {
     },
     "tracks": {
         "type": ["array", "string"],
-        "items": {"type": "string"},
+        "pattern": "^all$",
+        "minItems": 1,
+        "items": {"type": "string", "minLength": 1},
         "description": "Track names/ids or the string 'all'.",
     },
     "service": {
         "type": "string",
+        "pattern": "^[A-Za-z0-9_.:+-]+$",
         "description": "Installed MLT service name; query list_mlt_services when unfamiliar.",
     },
     "audio_crossfade": {
@@ -738,11 +742,12 @@ OPERATION_FIELD_SCHEMAS: dict[str, JsonSchema] = {
         "type": "boolean",
         "description": "Show subtitles in video output. Defaults to false on new tracks. Omit to preserve visibility.",
     },
-    "style": {
-        "type": "object",
-        "description": "Visible subtitle style overrides such as family, size and fgcolour. Set burn_in=true for a new overlay.",
-        "additionalProperties": True,
-    },
+    "style": _mlt_properties(
+        "Visible subtitle style overrides such as family, size and fgcolour. Set burn_in=true for a new overlay.",
+        "mlt_service",
+        "feed",
+        "shotcut:filter",
+    ),
     "from": {
         "type": "string",
         "description": "Missing resource path or basename to replace.",
@@ -763,6 +768,7 @@ OPERATION_FIELD_SCHEMAS: dict[str, JsonSchema] = {
     },
     "preserve_frame_numbers": {
         "type": "boolean",
+        "enum": [True],
         "description": "Must be true; existing timeline and marker frame numbers are preserved.",
     },
     "width": {
@@ -867,7 +873,7 @@ OPERATION_FIELD_SCHEMAS: dict[str, JsonSchema] = {
         "type": "string",
         "enum": ["linear", "discrete", "smooth"],
         "default": "linear",
-        "description": "MLT interpolation applied between opacity keyframes.",
+        "description": "MLT interpolation between clip-relative keyframes.",
     },
     "keyframes": {
         "type": "array",
@@ -985,7 +991,77 @@ OPERATION_EXAMPLES = {
 OP_NAMES = list(OPERATION_CATALOG)
 
 
-def operation_details(name: str) -> OperationDetails:
+def _any_field(*fields: str) -> JsonSchema:
+    return {"anyOf": [{"required": [field]} for field in fields]}
+
+
+def _omit(*fields: str) -> dict[str, JsonSchema]:
+    return {field: {"not": {}} for field in fields}
+
+
+def _generator_choices() -> list[JsonSchema]:
+    return [
+        {
+            "properties": {"generator": {"enum": [kind]}, **_omit(*ignored)},
+            "required": ["text"] if kind == "text" else [],
+        }
+        for kind, ignored in (
+            ("text", ("frequency", "level")),
+            ("color", ("text", "properties", "frequency", "level")),
+            ("tone", ("text", "properties", "color")),
+            ("noise", ("text", "properties", "color", "frequency", "level")),
+        )
+    ]
+
+
+def _item_selectors(index: str, target: str | None) -> list[JsonSchema]:
+    choices: list[JsonSchema] = [
+        {"required": ["track", index], "properties": _omit("item_ref")},
+        {"required": ["item_ref"], "properties": _omit("track", index)},
+    ]
+    if target is None:
+        return choices
+    return [
+        {
+            "properties": {
+                "target": {"enum": ["project"]},
+                **_omit("track", index, "item_ref"),
+            },
+        },
+        {
+            "properties": {"target": {"enum": ["track"]}, **_omit(index, "item_ref")},
+            "required": ["track"],
+        },
+        {"properties": {"target": {"enum": [target]}}, "oneOf": choices},
+    ]
+
+
+def _ripple_conflict(name: str) -> JsonSchema:
+    options: list[tuple[str, str | bool]] = [("ripple_markers", True)]
+    if name == "trim_item":
+        options.append(("ripple_scope", "all_unlocked"))
+    else:
+        options.append(("ripple_subtitles", True))
+    return {
+        "required": ["ripple"],
+        "properties": {"ripple": {"enum": [False]}},
+        "anyOf": [
+            {"required": [field], "properties": {field: {"enum": [value]}}}
+            for field, value in options
+        ],
+        "description": "requires ripple=true to shift markers, subtitles or other tracks.",
+    }
+
+
+def _property_conflict(option: str, key: str) -> JsonSchema:
+    return {
+        "required": [option, "properties"],
+        "properties": {"properties": {"required": [key]}},
+        "description": f"cannot combine {option} with properties.{key}.",
+    }
+
+
+def _operation_schema(name: str) -> JsonSchema:
     summary = OPERATION_CATALOG[name]
     fields = [*summary.get("required", []), *summary.get("optional", [])]
     schema: JsonSchema = {
@@ -1001,52 +1077,128 @@ def operation_details(name: str) -> OperationDetails:
         "required": ["op", *summary.get("required", [])],
         "additionalProperties": False,
     }
+    contract = EDIT_OPERATION_CONTRACTS[name]
+    if contract.selector_field is not None:
+        schema["oneOf"] = _item_selectors(
+            contract.selector_field, contract.item_ref_target
+        )
+    if name in {"update_track", "update_marker", "set_profile"}:
+        schema["minProperties"] = len(schema["required"]) + 1
+    if name == "add_filter":
+        schema["properties"]["properties"] = {
+            **OPERATION_FIELD_SCHEMAS["properties"],
+            "maxProperties": 200,
+        }
+        schema["not"] = _property_conflict("shotcut_filter", "shotcut:filter")
+    if name == "update_filter":
+        schema["properties"]["properties"] = _mlt_properties(
+            "Scalar MLT properties. Set a value to null to remove it.",
+            allow_removal=True,
+        )
+        schema["anyOf"] = [
+            {"required": ["enabled"]},
+            {"required": ["in_frame"]},
+            {"required": ["out_frame"]},
+            {
+                "required": ["properties"],
+                "properties": {"properties": {"minProperties": 1}},
+            },
+        ]
+        schema["not"] = _property_conflict("enabled", "disable")
+    if name in {"add_marker", "update_marker"}:
+        schema["properties"]["color"] = {
+            "type": "string",
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "Marker color in #RRGGBB format.",
+        }
+    if name == "add_clip":
+        schema["not"] = {
+            "anyOf": [
+                {"required": ["in_frame", "in_seconds"]},
+                {"required": ["out_frame", "out_seconds"]},
+            ],
+            "description": "requires a single unit per endpoint. Choose frames or seconds.",
+        }
+    if name == "add_generator":
+        schema["properties"]["properties"] = _mlt_properties(
+            "Text generator styling. Use text for the displayed value.",
+            "argument",
+            "mlt_service",
+            "shotcut:filter",
+        )
+        schema["properties"]["text"] = {
+            **OPERATION_FIELD_SCHEMAS["text"],
+            "minLength": 1,
+        }
+        schema["oneOf"] = _generator_choices()
+    if name == "set_color_workflow":
+        schema["oneOf"] = [
+            {
+                "properties": {
+                    "workflow": {"enum": ["sdr"]},
+                    "colorspace": {"enum": [601, 709]},
+                }
+            },
+            {
+                "properties": {
+                    "workflow": {"enum": ["hlg", "pq"]},
+                    "colorspace": {"enum": [2020]},
+                    "processing_mode": {"not": {"enum": ["Native8Cpu"]}},
+                }
+            },
+        ]
     if name == "set_subtitle_track":
         schema["oneOf"] = [
             {"required": [source]} for source in ("items", "srt_path", "updates")
         ]
+        schema["not"] = {
+            "required": ["burn_in", "style"],
+            "properties": {"burn_in": {"enum": [False]}},
+            "description": "cannot apply style when removing the subtitle overlay.",
+        }
+    if name in {"trim_item", "remove_range"}:
+        schema["not"] = _ripple_conflict(name)
     if name == "trim_item":
         schema["anyOf"] = [
             {
                 "required": ["edge", "delta"],
-                "properties": {
-                    "in_frame": {"type": "null"},
-                    "out_frame": {"type": "null"},
-                },
+                "properties": _omit("in_frame", "out_frame"),
             },
             {
-                "anyOf": [{"required": ["in_frame"]}, {"required": ["out_frame"]}],
-                "properties": {"edge": {"type": "null"}, "delta": {"type": "null"}},
+                **_any_field("in_frame", "out_frame"),
+                "properties": {
+                    "ripple_scope": {"enum": ["track"]},
+                    **_omit("edge", "delta"),
+                },
             },
         ]
     if name == "animate_clip":
         schema["properties"]["keyframes"] = ANIMATION_KEYFRAMES_SCHEMA
-    contract = EDIT_OPERATION_CONTRACTS.get(name)
-    if (
-        contract is not None
-        and contract.selector_field is not None
-        and contract.item_ref_target is None
-    ):
-        track_field, index_field = "track", contract.selector_field
-        schema["oneOf"] = [
-            {
-                "required": [track_field, index_field],
-                "properties": {"item_ref": {"type": "null"}},
-            },
-            {
-                "required": ["item_ref"],
-                "properties": {
-                    track_field: {"type": "null"},
-                    index_field: {"type": "null"},
-                },
-            },
-        ]
-    if name == "update_marker":
-        schema["anyOf"] = [
-            {"required": [field]}
-            for field in ("start_frame", "end_frame", "text", "color")
-        ]
-    return {**summary, "schema": schema, "example": OPERATION_EXAMPLES[name]}
+    return schema
+
+
+_OPERATION_DETAILS: dict[str, OperationDetails] = {
+    name: {
+        **summary,
+        "schema": _operation_schema(name),
+        "example": OPERATION_EXAMPLES[name],
+    }
+    for name, summary in OPERATION_CATALOG.items()
+}
+
+
+def initial_item_schema(name: Literal["add_track", "add_clip"]) -> JsonSchema:
+    schema = deepcopy(_OPERATION_DETAILS[name]["schema"])
+    schema["properties"].pop("op")
+    schema["properties"].pop("as", None)
+    schema["required"] = [
+        field for field in schema["required"] if field not in {"op", "track"}
+    ]
+    return schema
+
+
+def operation_details(name: str) -> OperationDetails:
+    return deepcopy(_OPERATION_DETAILS[name])
 
 
 def validate_tool_arguments(name: str, arguments: dict[str, object]) -> list[str]:
@@ -1075,13 +1227,13 @@ def validate_tool_arguments(name: str, arguments: dict[str, object]) -> list[str
         operation_name = operation.get("op")
         if (
             not isinstance(operation_name, str)
-            or operation_name not in OPERATION_CATALOG
+            or operation_name not in _OPERATION_DETAILS
         ):
             continue
         errors.extend(
             schema_errors(
                 operation,
-                operation_details(operation_name)["schema"],
+                _OPERATION_DETAILS[operation_name]["schema"],
                 f"$.operations[{index}]",
             )
         )

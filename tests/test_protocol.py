@@ -446,6 +446,8 @@ class ProtocolValidationTests(unittest.TestCase):
         invalid_variants = (
             {**base_arguments, "in_frame": 0},
             {**base_arguments, "out_frame": 30},
+            {**base_arguments, "in_frame": 0, "marker_id": "1"},
+            {**base_arguments, "out_frame": 30, "marker_id": "1"},
             {
                 **base_arguments,
                 "in_frame": 0,
@@ -704,6 +706,30 @@ class ProtocolValidationTests(unittest.TestCase):
 
 
 class ProtocolNegotiationTests(unittest.TestCase):
+    def test_contact_sheet_rejects_conflicting_modes_before_loading_the_project(self):
+        tools = handle_request(request("tools/list"))["result"]["tools"]
+        schema = next(
+            t["inputSchema"] for t in tools if t["name"] == "render_contact_sheet"
+        )
+        base = {"project_path": "missing.mlt", "frames": [10, 20]}
+        self.assertEqual(schema_errors(base, schema), [])
+        for field, value in (
+            ("sampling", "cuts"),
+            ("sample_count", 1),
+            ("in_frame", 0),
+            ("out_frame", 20),
+        ):
+            with self.subTest(field=field):
+                arguments = {**base, field: value}
+                self.assertTrue(schema_errors(arguments, schema))
+                reply = handle_request(
+                    request(
+                        "tools/call",
+                        {"name": "render_contact_sheet", "arguments": arguments},
+                    )
+                )
+                self.assertEqual(reply["error"]["code"], -32602)
+
     def make_timeline(self, path: Path, *, missing: bool = False) -> None:
         document = ProjectDocument.new(
             path, width=64, height=64, fps_num=30, fps_den=1, title=""

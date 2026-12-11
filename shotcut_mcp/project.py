@@ -1056,7 +1056,10 @@ def render_project_contact_sheet(arguments: dict[str, object]) -> dict[str, obje
     raw_frames = arguments.get("frames")
     frames = None
     if raw_frames is not None:
-        if any(field in arguments for field in ("sampling", "in_frame", "out_frame")):
+        if any(
+            field in arguments
+            for field in ("sampling", "sample_count", "in_frame", "out_frame")
+        ):
             raise ToolError(
                 "Explicit frames cannot be combined with timeline sampling."
             )

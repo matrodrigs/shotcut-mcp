@@ -11,6 +11,7 @@ from .edit_contracts import (
     OP_NAMES,
     OPERATION_CATALOG,
     OPERATION_FIELD_SCHEMAS,
+    initial_item_schema,
     operation_details,
 )
 from .edit_contracts import (
@@ -394,26 +395,11 @@ def _start_render_input_schema() -> JsonSchema:
         },
         ["project_path", "output_path"],
     )
-    schema["oneOf"] = [
-        {
-            "properties": {
-                "in_frame": {"enum": [None]},
-                "out_frame": {"enum": [None]},
-                "marker_id": {"enum": [None]},
-            }
-        },
-        {
-            "required": ["in_frame", "out_frame"],
-            "properties": {"marker_id": {"enum": [None]}},
-        },
-        {
-            "required": ["marker_id"],
-            "properties": {
-                "in_frame": {"enum": [None]},
-                "out_frame": {"enum": [None]},
-            },
-        },
+    schema["anyOf"] = [
+        {"required": ["in_frame", "out_frame"]},
+        {"not": {"anyOf": [{"required": ["in_frame"]}, {"required": ["out_frame"]}]}},
     ]
+    schema["not"] = {"required": ["marker_id", "in_frame"]}
     return schema
 
 
@@ -799,39 +785,12 @@ TOOLS: list[ToolDefinition] = [
                 "tracks": {
                     "type": "array",
                     "maxItems": MAX_OPERATIONS,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            field: OPERATION_FIELD_SCHEMAS[field]
-                            for field in ("kind", "name")
-                        },
-                        "required": ["kind"],
-                        "additionalProperties": False,
-                    },
+                    "items": initial_item_schema("add_track"),
                 },
                 "clips": {
                     "type": "array",
                     "maxItems": MAX_OPERATIONS,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            field: OPERATION_FIELD_SCHEMAS[field]
-                            for field in (
-                                "track",
-                                "path",
-                                "position_frame",
-                                "mode",
-                                "in_frame",
-                                "out_frame",
-                                "in_seconds",
-                                "out_seconds",
-                                "caption",
-                                "image_duration_seconds",
-                            )
-                        },
-                        "required": ["path"],
-                        "additionalProperties": False,
-                    },
+                    "items": initial_item_schema("add_clip"),
                 },
                 "overwrite": {"type": "boolean", "default": False},
                 "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300},
@@ -1145,55 +1104,65 @@ TOOLS: list[ToolDefinition] = [
         "name": "render_contact_sheet",
         "title": "Render a contact sheet",
         "description": "Use for 'show me the edit', visual review, or a timeline overview. Sample the timeline, cuts or markers, or give exact frames for one image. The default is 12 evenly spaced frames. Omit output_path for managed output.",
-        "inputSchema": _object_schema(
-            {
-                "project_path": PATH,
-                "expected_revision": PREVIEW_REVISION,
-                "output_path": PATH,
-                "sampling": {
-                    "type": "string",
-                    "enum": ["even", "cuts", "markers"],
-                    "default": "even",
-                    "description": "Sample evenly, at visual edit boundaries, or at marker starts. Includes the preceding frame when space allows. Omit with explicit frames.",
+        "inputSchema": {
+            **_object_schema(
+                {
+                    "project_path": PATH,
+                    "expected_revision": PREVIEW_REVISION,
+                    "output_path": PATH,
+                    "sampling": {
+                        "type": "string",
+                        "enum": ["even", "cuts", "markers"],
+                        "default": "even",
+                        "description": "Sample evenly, at visual edit boundaries, or at marker starts. Includes the preceding frame when space allows. Omit with explicit frames.",
+                    },
+                    "in_frame": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "First frame for sampling, inclusive. Defaults to 0. Omit with frames.",
+                    },
+                    "out_frame": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Last frame for sampling, inclusive. Defaults to the timeline end. Omit with frames.",
+                    },
+                    "frames": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": {"type": "integer", "minimum": 0},
+                    },
+                    "sample_count": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 64,
+                        "default": 12,
+                    },
+                    "columns": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 8,
+                        "default": 4,
+                    },
+                    "cell_width": {
+                        "type": "integer",
+                        "minimum": 64,
+                        "maximum": 1920,
+                        "default": 320,
+                    },
+                    "overwrite": {"type": "boolean", "default": False},
                 },
-                "in_frame": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "description": "First frame for sampling, inclusive. Defaults to 0. Omit with frames.",
-                },
-                "out_frame": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "description": "Last frame for sampling, inclusive. Defaults to the timeline end. Omit with frames.",
-                },
-                "frames": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 64,
-                    "items": {"type": "integer", "minimum": 0},
-                },
-                "sample_count": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 64,
-                    "default": 12,
-                },
-                "columns": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 8,
-                    "default": 4,
-                },
-                "cell_width": {
-                    "type": "integer",
-                    "minimum": 64,
-                    "maximum": 1920,
-                    "default": 320,
-                },
-                "overwrite": {"type": "boolean", "default": False},
+                ["project_path"],
+            ),
+            "not": {
+                "required": ["frames"],
+                "anyOf": [
+                    {"required": [field]}
+                    for field in ("sampling", "sample_count", "in_frame", "out_frame")
+                ],
+                "description": "Use frames alone or omit frames to sample the timeline.",
             },
-            ["project_path"],
-        ),
+        },
         "annotations": {
             "readOnlyHint": False,
             "destructiveHint": True,
@@ -1401,8 +1370,8 @@ PARAMETER_DESCRIPTIONS: dict[str, str] = {
     "visual_cell_width": "Width of each optional missing-media candidate cell in pixels.",
     "overwrite_visual": "Replace an existing candidate sheet only with explicit authorization.",
     "requests": "Exact frame/output-path pairs; every output path must be unique.",
-    "frames": "Exact frames for the contact sheet. When present, sample_count is ignored.",
-    "sample_count": "Maximum cells to sample (default 12). Cuts and markers may yield fewer. Ignored with explicit frames.",
+    "frames": "Exact frames for the contact sheet. Omit sampling controls.",
+    "sample_count": "Maximum cells to sample (default 12). Cuts and markers may yield fewer. Omit with explicit frames.",
     "columns": "Number of contact-sheet columns.",
     "cell_width": "Width of each contact-sheet cell in pixels.",
     "refresh": "Ignore cached encoder results and run smoke tests again.",

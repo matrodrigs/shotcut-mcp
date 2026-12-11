@@ -24,6 +24,7 @@ JsonSchema = TypedDict(
         "propertyNames": "JsonSchema",
         "anyOf": "list[JsonSchema]",
         "oneOf": "list[JsonSchema]",
+        "not": "JsonSchema",
         "minimum": int | float,
         "maximum": int | float,
         "minItems": int,
@@ -253,22 +254,25 @@ def _composition_schema_errors(
     value: object, schema: Mapping[str, object], path: str
 ) -> list[str]:
     errors: list[str] = []
-    alternatives = _alternative_errors(value, schema.get("anyOf"), path)
-    if alternatives and all(alternative_errors for alternative_errors in alternatives):
-        details = " OR ".join(
-            "; ".join(alternative_errors) for alternative_errors in alternatives
-        )
-        errors.append(f"{path} must match at least one schema in anyOf: {details}")
-
-    alternatives = _alternative_errors(value, schema.get("oneOf"), path)
-    matches = sum(not alternative_errors for alternative_errors in alternatives)
-    if alternatives and matches != 1:
+    forbidden = schema.get("not")
+    if isinstance(forbidden, dict) and not schema_errors(value, forbidden, path):
+        detail = forbidden.get("description", "is not allowed.")
+        fields = forbidden.get("required")
+        if "description" not in forbidden and is_text_array(fields) and fields:
+            detail = f"must omit at least one of {', '.join(fields)}."
+        errors.append(f"{path} {detail}")
+    for keyword in ("anyOf", "oneOf"):
+        alternatives = _alternative_errors(value, schema.get(keyword), path)
+        if not alternatives:
+            continue
+        matches = alternatives.count([])
         if matches == 0:
-            details = " OR ".join(
-                "; ".join(alternative_errors) for alternative_errors in alternatives
+            details = " OR ".join("; ".join(group) for group in alternatives)
+            qualifier = "exactly" if keyword == "oneOf" else "at least"
+            errors.append(
+                f"{path} must match {qualifier} one schema in {keyword}: {details}"
             )
-            errors.append(f"{path} must match exactly one schema in oneOf: {details}")
-        else:
+        elif keyword == "oneOf" and matches > 1:
             errors.append(
                 f"{path} matches {matches} schemas in oneOf; exactly one is required."
             )
@@ -301,5 +305,6 @@ def schema_errors(
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
         errors.extend(_number_schema_errors(value, schema, path))
 
-    errors.extend(_composition_schema_errors(value, schema, path))
+    if "anyOf" in schema or "oneOf" in schema or "not" in schema:
+        errors.extend(_composition_schema_errors(value, schema, path))
     return errors
