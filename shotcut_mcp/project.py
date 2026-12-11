@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 
+from . import render
 from .errors import ConflictError, RequestCancelled, ToolError
 from .missing_media import MediaProbeError, diagnose_missing_resources
 from .platform import (
@@ -48,8 +49,12 @@ from .project_document import (
 from .project_snapshot import (
     ProjectSnapshot,
     build_project_snapshot,
+    project_markers,
     project_requirements,
+    project_resources,
     project_snapshot_page,
+    summarize_changes,
+    timeline_timing,
 )
 from .protocol import (
     cancellation_requested,
@@ -185,7 +190,9 @@ def validate_project(arguments: dict[str, object]) -> dict[str, object]:
 
     report_progress(0, 3, "Inspecting project requirements.")
     document = ProjectDocument.load(path)
-    snapshot = document.snapshot()
+    compact = arguments.get("detail") == "summary"
+    snapshot = None if compact else document.snapshot()
+    resources = snapshot["resources"] if snapshot else project_resources(document)
     required = project_requirements(document)
     validation = validate_project_file(path, timeout)
     report_progress(1, 3, "Project processed with MLT.")
@@ -207,7 +214,13 @@ def validate_project(arguments: dict[str, object]) -> dict[str, object]:
             missing_services[kind] = missing
     report_progress(2, 3, "Project dependencies checked.")
 
-    missing_resources = sorted(set(snapshot["missing_resources"]))
+    missing_resources = sorted(
+        {
+            r["resolved_path"]
+            for r in resources
+            if r["exists"] is False and r["resolved_path"] is not None
+        }
+    )
     resource_status = "failed" if missing_resources else "passed"
     service_status = (
         "failed" if missing_services else "unavailable" if service_errors else "passed"
@@ -217,15 +230,23 @@ def validate_project(arguments: dict[str, object]) -> dict[str, object]:
         and resource_status == "passed"
         and service_status == "passed"
     )
-    result = {
-        "project": snapshot,
+    duration = (
+        snapshot["duration_frames"]
+        if snapshot is not None
+        else document.timeline_duration()
+    )
+    result: dict[str, object] = {
+        "revision": document.revision,
+        "duration_frames": duration,
+        "resource_count": len(resources),
+        "missing_count": len(missing_resources),
         **validation,
         "ready": ready,
         "checks": {
             "resources": {
                 "status": resource_status,
                 "checked_count": sum(
-                    resource["exists"] is not None for resource in snapshot["resources"]
+                    resource["exists"] is not None for resource in resources
                 ),
                 "missing_resources": missing_resources,
             },
@@ -237,6 +258,36 @@ def validate_project(arguments: dict[str, object]) -> dict[str, object]:
             },
         },
     }
+    if snapshot is not None:
+        result["project"] = snapshot
+    else:
+        result["detail"] = "summary"
+    export = arguments.get("export")
+    if is_object(export):
+        profile = document.profile()
+        try:
+            advice = render.export_preflight(
+                path,
+                export,
+                duration_frames=duration,
+                markers=snapshot["markers"]
+                if snapshot is not None
+                else project_markers(document),
+                fps=document.fps,
+                width=profile.get("width"),
+                height=profile.get("height"),
+            )
+            result["export"] = {"ok": True, **advice}
+        except RequestCancelled:
+            raise
+        except ToolError as exc:
+            result["export"] = {
+                "ok": False,
+                "error": str(exc)[:1000],
+                "error_code": exc.code,
+                "recommended_action": exc.recommended_action,
+            }
+    check_project_revision(path, document.revision)
     report_progress(3, 3, "Project validation complete.")
     return result
 
@@ -249,8 +300,7 @@ class EditCandidate:
     document: ProjectDocument
     original: bytes
     original_revision: str
-    expected_revision: str | None
-    force: bool
+    changes: dict[str, object]
     timeout: int
     operation_results: list[dict[str, object]]
 
@@ -262,7 +312,7 @@ def check_project_revision(path: Path, expected: str | None) -> None:
         current = None
     if current != expected:
         raise ConflictError(
-            "The project changed while the candidate was being prepared for replacement.",
+            "The saved project changed during this operation. Inspect it again before continuing.",
             expected_revision=expected,
             current_revision=current,
         )
@@ -464,7 +514,9 @@ def _authorize_operation_paths(operation: dict[str, object]) -> dict[str, object
     return result
 
 
-def _build_edit_candidate(arguments: dict[str, object]) -> EditCandidate:
+def _build_edit_candidate(
+    arguments: dict[str, object], *, summarize: bool = False
+) -> EditCandidate:
     path = expand_path(arguments.get("project_path", ""))
     operations = arguments.get("operations")
     if not is_array(operations) or not operations:
@@ -494,7 +546,9 @@ def _build_edit_candidate(arguments: dict[str, object]) -> EditCandidate:
                 expected_revision=expected_revision,
                 current_revision=original_revision,
             )
-    document.prepare_item_references()
+    before = timeline_timing(document) if summarize else None
+    if any(is_object(o) and "item_ref" in o for o in operations):
+        document.prepare_item_references()
     document.ensure_shotcut_structure()
     results: list[dict[str, object]] = []
     progress_total = len(operations) + 1
@@ -545,8 +599,7 @@ def _build_edit_candidate(arguments: dict[str, object]) -> EditCandidate:
         document=document,
         original=original,
         original_revision=original_revision,
-        expected_revision=expected_revision,
-        force=force,
+        changes=summarize_changes(document, before) if before is not None else {},
         timeout=_int(arguments.get("timeout_seconds", 60), "timeout_seconds", 1),
         operation_results=results,
     )
@@ -712,17 +765,28 @@ def preview_edit_operations(
 def plan_project_edit(arguments: dict[str, object]) -> dict[str, object]:
     if arguments.get("force") not in (None, False):
         raise ToolError("force is not supported by plan_project_edit.")
-    candidate = _build_edit_candidate(arguments)
+    candidate = _build_edit_candidate(arguments, summarize=True)
+    candidate.document.validate_structure()
     data = candidate.document.to_bytes()
     prospective_revision = project_revision(data)
-    maximum_lines = _int(arguments.get("max_diff_lines", 2000), "max_diff_lines", 0)
-    maximum_lines = min(maximum_lines, 5000)
-    unified_diff, diff_lines = _bounded_project_diff(
-        candidate.original, data, candidate.path, maximum_lines
-    )
     candidate.document.source = data
     candidate.document.revision = prospective_revision
-    snapshot = candidate.document.snapshot()
+    extras: dict[str, object] = {}
+    if arguments.get("detail") == "summary":
+        extras["detail"] = "summary"
+    else:
+        maximum_lines = min(
+            _int(arguments.get("max_diff_lines", 2000), "max_diff_lines", 0), 5000
+        )
+        diff, lines = _bounded_project_diff(
+            candidate.original, data, candidate.path, maximum_lines
+        )
+        extras.update(
+            project=candidate.document.snapshot(),
+            unified_diff=diff,
+            diff_lines=lines,
+            diff_truncated=lines > maximum_lines,
+        )
     validation, review = _validate_plan(candidate, data, arguments.get("review"))
     report_progress(
         len(candidate.operation_results) + 1,
@@ -739,10 +803,8 @@ def plan_project_edit(arguments: dict[str, object]) -> dict[str, object]:
         "operation_results": candidate.operation_results,
         "item_bindings": candidate.document.item_bindings(),
         "validation": validation,
-        "project": snapshot,
-        "unified_diff": unified_diff,
-        "diff_lines": diff_lines,
-        "diff_truncated": diff_lines > maximum_lines,
+        "changes": candidate.changes,
+        **extras,
     }
 
 
@@ -811,9 +873,8 @@ def export_marker_chapters(arguments: dict[str, object]) -> dict[str, object]:
             expected_revision=expected_revision,
             current_revision=document.revision,
         )
-    snapshot = document.snapshot()
     selected: list[Chapter] = []
-    for marker in snapshot["markers"]:
+    for marker in project_markers(document):
         start = marker.get("start_frame")
         end = marker.get("end_frame")
         marker_color = marker.get("color")
@@ -1045,12 +1106,12 @@ def diagnose_missing_media(arguments: dict[str, object]) -> dict[str, object]:
     """Search authorized roots for bounded, scored missing-media candidates."""
 
     project_path = expand_path(arguments.get("project_path", ""))
-    snapshot = ProjectDocument.load(project_path).snapshot()
-    diagnosis = diagnose_missing_resources(snapshot["resources"], arguments)
+    document = ProjectDocument.load(project_path)
+    diagnosis = diagnose_missing_resources(project_resources(document), arguments)
     return {
         "project_path": str(project_path),
         **diagnosis,
-        "expected_revision": snapshot["revision"],
+        "expected_revision": document.revision,
         "commit_workflow": "Choose a candidate and call plan_project_edit/edit_project with relink_media and expected_revision.",
     }
 

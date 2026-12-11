@@ -362,12 +362,17 @@ def project_markers(document: ProjectDocument) -> list[MarkerSummary]:
 def project_resources(document: ProjectDocument) -> list[ResourceSummary]:
     resources: list[ResourceSummary] = []
     seen: set[tuple[str | None, str, str]] = set()
+    locations: dict[str, tuple[str | None, bool | None]] = {}
     for reference in resource_references(document.root):
         key = (reference.owner_id, reference.name, reference.stored_value)
         if key in seen:
             continue
         seen.add(key)
-        path = _resource_path(document, reference.decoded_value)
+        value = reference.decoded_value
+        if value not in locations:
+            path = _resource_path(document, value)
+            locations[value] = (str(path), path.exists()) if path else (None, None)
+        resolved, exists = locations[value]
         resources.append(
             {
                 "reference_id": (
@@ -378,8 +383,8 @@ def project_resources(document: ProjectDocument) -> list[ResourceSummary]:
                 "property": reference.name,
                 "resource": reference.stored_value,
                 "decoded_resource": reference.decoded_value,
-                "resolved_path": str(path) if path else None,
-                "exists": path.exists() if path else None,
+                "resolved_path": resolved,
+                "exists": exists,
                 "shotcut_hash": property_value(reference.owner, "shotcut:hash"),
                 "expected_media": _expected_media(reference.owner, document.fps),
             }
@@ -604,6 +609,83 @@ def project_snapshot_page(
             "in_frame": in_frame,
             "out_frame": out_frame,
         },
+    }
+
+
+@dataclass
+class TrackTiming:
+    name: str
+    position: int
+    duration: int = 0
+    gap_frames: int = 0
+    items: dict[Element, tuple[int, int, str | None, str | None]] = field(
+        default_factory=dict
+    )
+
+
+def timeline_timing(document: ProjectDocument) -> dict[str, TrackTiming]:
+    timing: dict[str, TrackTiming] = {}
+    for track in document.tracks():
+        state = TrackTiming(track.name, track.xml_index)
+        for item in document.timeline_items(track.playlist):
+            length = document.item_duration(item)
+            if item.tag == "blank":
+                state.gap_frames += length
+            else:
+                state.items[item] = (
+                    state.duration,
+                    length,
+                    item.get("in"),
+                    item.get("producer"),
+                )
+            state.duration += length
+        timing[track.id] = state
+    return timing
+
+
+def summarize_changes(
+    document: ProjectDocument, before: dict[str, TrackTiming]
+) -> dict[str, object]:
+    after = timeline_timing(document)
+    rows: list[dict[str, object]] = []
+    affected = 0
+    for key in dict.fromkeys((*before, *after)):
+        old = before.get(key, TrackTiming("", -1))
+        new = after.get(key, TrackTiming("", -1))
+        if old == new:
+            continue
+        affected += 1
+        if len(rows) >= 50:
+            continue
+        common = old.items.keys() & new.items.keys()
+        rows.append(
+            {
+                "track_id": key,
+                "name": new.name or old.name,
+                "before_frames": old.duration,
+                "after_frames": new.duration,
+                "added": len(new.items) - len(common),
+                "removed": len(old.items) - len(common),
+                "shifted": sum(old.items[i][0] != new.items[i][0] for i in common),
+                "changed": sum(old.items[i][1:] != new.items[i][1:] for i in common),
+                "gap_delta_frames": new.gap_frames - old.gap_frames,
+            }
+        )
+    warnings: list[str] = []
+    if affected:
+        if document.markers_container() is not None:
+            warnings.append("Check marker positions against the proposed cuts.")
+        if any(
+            property_value(f, "mlt_service") == "subtitle_feed"
+            for f in document.main_tractor().findall("filter")
+        ):
+            warnings.append("Check subtitle timing against the proposed cuts.")
+    return {
+        "before_frames": max((t.duration for t in before.values()), default=0),
+        "after_frames": max((t.duration for t in after.values()), default=0),
+        "affected_track_count": affected,
+        "tracks": rows,
+        "warnings": warnings,
     }
 
 
