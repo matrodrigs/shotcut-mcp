@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
+from itertools import islice
 from pathlib import Path
 from typing import BinaryIO
 
@@ -45,6 +46,15 @@ RESOURCE_LINK_PROTOCOLS = {"2025-06-18", "2025-11-25"}
 MAX_ERROR_DETAIL_ITEMS = 32
 MAX_ERROR_DETAIL_STRING = 2000
 MAX_ERROR_DETAIL_DEPTH = 4
+RPC_RECOVERY = {
+    -32700: ("invalid_json", "correct_json_and_retry"),
+    -32600: ("invalid_request", "correct_request_and_retry"),
+    -32601: ("method_not_found", "check_method"),
+    -32602: ("invalid_arguments", "correct_arguments_and_retry"),
+    -32603: ("internal_failure", "report_issue"),
+    -32000: ("request_limit_exceeded", "reduce_concurrent_requests"),
+    -32002: ("not_initialized", "initialize_session"),
+}
 SERVER_INSTRUCTIONS = (
     "Work on the project saved on disk. Ask to save unsaved GUI edits and avoid concurrent saves. "
     "Use inspect_project first, shotcut_capabilities for unfamiliar operations, then edit_project with expected_revision. "
@@ -85,19 +95,21 @@ class ProtocolSession:
 
 
 def _error(
-    request_id: object, code: int, message: str, data: object = None
+    request_id: object, code: int, message: str, data: dict[str, object] | None = None
 ) -> dict[str, object]:
-    error: dict[str, object] = {"code": code, "message": message}
-    if data is None and code == -32602:
+    if code == -32800:
+        data = _tool_error_payload(RequestCancelled(message))
+    else:
+        key, action = RPC_RECOVERY[code]
         data = {
-            "error_code": "invalid_arguments",
-            "recoverable": True,
-            "recommended_action": "correct_arguments_and_retry",
+            "error_code": key,
+            "recoverable": code != -32603,
+            "recommended_action": action,
             "recommended_tool": None,
             "details": {},
+            **(data or {}),
         }
-    if data is not None:
-        error["data"] = data
+    error = {"code": code, "message": message, "data": data}
     return {"jsonrpc": "2.0", "id": request_id, "error": error}
 
 
@@ -154,6 +166,12 @@ def _tool_result(
         return result
 
     result = format_result(payload)
+    if is_error and _encoded_size(result, budget) > budget:
+        compact = {**payload, "details": {"truncated": True}}
+        result = format_result(compact)
+        if _encoded_size(result, budget) > budget:
+            compact["error"] = "Tool execution failed. Follow the recommended action."
+            result = format_result(compact)
     if is_error or payload.get("result_truncated") is True:
         return result
     if tool_name in {"plan_project_edit", "validate_project"}:
@@ -450,7 +468,7 @@ def _bounded_error_detail(value: object, depth: int = 0) -> object:
     if is_object(value):
         return {
             str(key)[:128]: _bounded_error_detail(item, depth + 1)
-            for key, item in list(value.items())[:MAX_ERROR_DETAIL_ITEMS]
+            for key, item in islice(value.items(), MAX_ERROR_DETAIL_ITEMS)
         }
     if isinstance(value, (list, tuple)):
         return [
@@ -553,14 +571,17 @@ def _list_tools(
     overhead = _encoded_size(response) + 1
     minimum = overhead + max(sizes)
     if minimum > limit:
+        limits = {"minimum_bytes": minimum, "maximum_bytes": limit}
         return _error(
             request_id,
             -32603,
             "Increase SHOTCUT_MCP_MAX_MESSAGE_BYTES to list every tool.",
             {
-                "minimum_bytes": minimum,
-                "maximum_bytes": limit,
+                **limits,
+                "error_code": "catalog_entry_too_large",
+                "recoverable": True,
                 "recommended_action": "increase_message_limit",
+                "details": limits,
             },
         )
     used = overhead
@@ -590,7 +611,9 @@ def _handle_tool_call(
     name = call_params.get("name")
     handler = HANDLERS.get(name) if isinstance(name, str) else None
     if handler is None:
-        return _error(request_id, -32602, f"Unknown tool: {name}")
+        return _error(
+            request_id, -32602, "Unknown tool. Choose a tool from tools/list."
+        )
     assert isinstance(name, str)
     arguments = call_params.get("arguments", {})
     if not is_object(arguments):
@@ -642,9 +665,6 @@ def _handle_tool_call(
             "Tool arguments do not match the published input contracts.",
             {
                 "validationErrors": reported,
-                "error_code": "invalid_arguments",
-                "recoverable": True,
-                "recommended_action": "correct_arguments_and_retry",
                 "recommended_tool": name,
                 "details": {
                     "validation_errors": reported,
@@ -679,32 +699,31 @@ def _handle_tool_call(
             max_result_bytes=result_budget,
         )
     except RequestCancelled as exc:
-        return _error(
-            request_id,
-            -32800,
-            str(exc) or "Request cancelled.",
-            _tool_error_payload(exc),
-        )
+        return _error(request_id, -32800, str(exc) or "Request cancelled.")
     except ToolError as exc:
         result = _tool_result(
             _tool_error_payload(exc),
             session.protocol_version,
             True,
             name,
+            result_budget,
         )
     except Exception as exc:  # Keep the long-running stdio server alive.
-        print(f"Unexpected error in {name}: {exc!r}", file=sys.stderr, flush=True)
+        kind = type(exc).__name__
+        print(f"Unexpected error in {name}: {kind}", file=sys.stderr, flush=True)
         failure = ToolError(
-            f"Unexpected internal failure: {type(exc).__name__}: {exc}",
+            "Unexpected internal failure. Report the tool name and exception type.",
             code="internal_failure",
             recoverable=False,
             recommended_action="report_issue",
-            details={"exception_type": type(exc).__name__},
+            details={"exception_type": kind},
         )
         result = _tool_result(
             _tool_error_payload(failure),
             session.protocol_version,
             True,
+            name,
+            result_budget,
         )
     return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
@@ -755,11 +774,7 @@ def handle_request(
             progress_callback,
             max_response_bytes,
         )
-    return {
-        "jsonrpc": "2.0",
-        "id": request_id,
-        "error": {"code": -32601, "message": f"Method not found: {method}"},
-    }
+    return _error(request_id, -32601, "Method not found.")
 
 
 def _response_size_error(request_id: object, maximum: int) -> dict[str, object]:
@@ -769,13 +784,16 @@ def _response_size_error(request_id: object, maximum: int) -> dict[str, object]:
         "MCP response exceeds the configured message-size limit.",
         {
             "maximum_bytes": maximum,
+            "error_code": "response_too_large",
+            "recoverable": True,
             "recommended_action": "narrow_request_or_increase_message_limit",
+            "details": {"maximum_bytes": maximum},
         },
     )
     if _encoded_size(response, maximum) + 1 > maximum:
-        response = _error(request_id, -32603, "MCP response is too large.")
-    if _encoded_size(response, maximum) + 1 > maximum:
-        response = _error(None, -32603, "MCP response is too large.")
+        response["error"] = {"code": -32603, "message": "MCP response is too large."}
+        if _encoded_size(response, maximum) + 1 > maximum:
+            response["id"] = None
     return response
 
 
@@ -898,21 +916,17 @@ class _StdioRuntime:
             item = self.pending.pop(request_id, None)
             if item is not None and item[2] is not None:
                 self.active_progress_tokens.discard(item[2])
-        response: dict[str, object] | None
-        if future.cancelled():
+        try:
+            response = future.result()
+        except CancelledError:
             response = _error(request_id, -32800, "Request cancelled.")
-        else:
-            try:
-                response = future.result()
-            except CancelledError:
-                response = _error(request_id, -32800, "Request cancelled.")
-            except Exception as exc:
-                print(
-                    f"Unexpected request worker failure: {exc!r}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                response = _error(request_id, -32603, "Internal error.")
+        except Exception as exc:
+            print(
+                f"Unexpected request worker failure: {type(exc).__name__}",
+                file=sys.stderr,
+                flush=True,
+            )
+            response = _error(request_id, -32603, "Internal error.")
         respond(response)
 
     def _execute(
@@ -1133,8 +1147,17 @@ def serve(input_stream: BinaryIO, output_stream: BinaryIO) -> None:
                 continue
             try:
                 message: object = json.loads(raw_line.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                runtime.write(_error(None, -32700, f"Invalid JSON: {exc}"))
+                # json.loads accepts lone surrogates that could break UTF-8 replies after a write.
+                if b"\\ud" in raw_line or b"\\uD" in raw_line:
+                    _encoded_size(message)
+            except (ValueError, RecursionError):
+                runtime.write(
+                    _error(
+                        None,
+                        -32700,
+                        "Invalid JSON. Send one UTF-8 JSON-RPC message per line.",
+                    )
+                )
                 continue
             runtime.dispatch(message)
     finally:

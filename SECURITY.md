@@ -25,6 +25,8 @@ The MCP client and administrator-provided executable paths are trusted to expres
 | Resource exhaustion | Bounded messages, projects, operation batches, workers, pending work, active durable renders, process output, logs, caches, searches, diffs, and managed previews |
 | Corrupt or forged backup/job metadata | Canonical project identity, owned backup filenames, validated job shapes, and bounded logs/history |
 
+JSON-RPC and tool errors provide bounded recovery information. The server withholds unexpected exception messages, which can contain local paths and private inputs.
+
 Limits cover both complete payloads and incomplete process-output lines. Project candidates are checked before backup or replacement so the server cannot write a project it would refuse to reopen. See [configuration](docs/reference.md#configuration) for administrator-controlled limits and the [specification](docs/spec.md) for protocol and parsing contracts.
 
 Media discovery checks canonical file paths before returning or probing them and skips directory symlinks and junctions. Managed audiovisual previews have duration, resolution, output-size, and timeout limits; successful previews replace only the server-owned review artifact for that project.
