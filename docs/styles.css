@@ -88,32 +88,22 @@ button:not(.active) .alternate, button.active .i:first-child { display: none }
   height: 100%;
 }
 .film { z-index: -2; overflow: hidden }
-.orbit { --focus: 68%; --portrait: 86% }
-.landing { --focus: 100%; --portrait: 100% }
-.visor { --focus: 45%; --portrait: 68% }
-.coast { --focus: 79%; --portrait: 78% }
-.dawn { --focus: 77%; --portrait: 86% }
-.film img { object-fit: cover; object-position: var(--focus) 37%; visibility: hidden }
+.launch { --focus: 58%; --portrait: 78% }
+.eagle { --focus: 68%; --portrait: 85% }
+.visor { --focus: 59%; --portrait: 83% }
+.footprint { --focus: 56%; --portrait: 76% }
+.earthrise { --focus: 59%; --portrait: 81% }
+.film img { object-fit: cover; object-position: var(--focus) 38%; visibility: hidden }
 .film img.showing { visibility: visible }
 .screen::after {
   content: "";
   z-index: -1;
   background:
-    linear-gradient(to bottom, #03080bc9, transparent 24%, transparent 65%, var(--coal) 100%),
-    linear-gradient(90deg, var(--shade, #040b10df, #07111796 32%, transparent 64%));
-}
-.screen:has(.dawn.showing, .landing.showing, .orbit.showing) {
-  --shade: #040b10f2, #071117bd 34%, transparent 62%;
+    linear-gradient(to bottom, #03080bd9, transparent 24%, transparent 65%, var(--coal) 100%),
+    linear-gradient(90deg, #040b10ee, #071117c7 var(--shade, 35%), transparent 63%);
 }
 @media (min-width: 681px) and (max-width: 1000px) {
-  .screen:has(.dawn.showing, .landing.showing, .orbit.showing) {
-    --shade: #040b10f2, #071117c9 43%, transparent 67%;
-  }
-  .theater:not(.wide) .film .landing {
-    height: min(100%, 51vw);
-    margin-block: auto;
-    mask-image: linear-gradient(transparent, black 19%, black 84%, transparent);
-  }
+  .screen { --shade: 44% }
 }
 .pitch h1 { font-size: clamp(4rem, 6.65vw, 6rem); line-height: .99; font-weight: 690; color: #fafaf8; margin-left: -.055em }
 .pitch h1 span { color: var(--orange) }
@@ -150,7 +140,9 @@ button:not(.active) .alternate, button.active .i:first-child { display: none }
 .download { position: absolute; left: 50%; transform: translateX(-50%); color: #c8d1d5; letter-spacing: -.015em; font-size: .91rem; font-weight: 520; min-height: 42px }
 .download .i { width: 16px; height: 16px }
 .view { margin-right: -10px; gap: 7px }
-.view span { font: .8rem var(--mono); color: #b5bfc7; margin-right: 13px }
+.view span, #photo { font: .8rem var(--mono); color: #b5bfc7; margin-right: 13px }
+#photo { padding-block: 12px }
+#photo:hover { color: var(--paper); text-decoration: underline }
 .timeline { display: grid; grid-template-columns: 79px 1fr; --gap: 5px }
 .channels, .sequence { display: grid; grid-template-rows: var(--rule) var(--video) var(--audio); gap: var(--gap) }
 .channels { font: 500 .82rem var(--mono); color: #d8e0e5 }
@@ -318,6 +310,7 @@ dialog video { aspect-ratio: 16/9; width: 100% }
 }
 @media (max-width: 1120px) {
   :root { --gutter: 5vw }
+  #photo { display: none }
   .navbar nav { gap: 22px }
   .pitch p { max-width: 43vw }
   .film img { object-position: var(--focus) center }
@@ -349,7 +342,6 @@ dialog video { aspect-ratio: 16/9; width: 100% }
   .pitch p { max-width: 45vw }
   .button { padding-inline: 19px; font-size: .96rem; min-height: 49px }
   .screen { min-height: 520px }
-  .visor { --focus: 40% }
   .duration, .view span { display: none }
   .ruler { font-size: .64rem }
   .split, .intro, .setup { grid-template-columns: 1fr; row-gap: 44px }
@@ -372,14 +364,14 @@ dialog video { aspect-ratio: 16/9; width: 100% }
   .github .i:first-child { width: 23px; height: 23px }
   .github .i:last-child { display: none }
   .theater { --video: clamp(37px, 10vw, 51px); --audio: 30px; --rule: 27px }
-  .screen { min-height: 0; padding: clamp(255px, 73vw, 355px) 0 33px; align-items: end }
+  .screen { --photo-height: clamp(255px, 73vw, 355px); min-height: 0; padding: var(--photo-height) 0 33px; align-items: end }
   .screen::after {
     background: linear-gradient(to bottom, #050a0fe3, transparent 23%, #06091208 32%, #0a0e11d9 55%, var(--coal) 68%);
   }
   .film img { height: 69%; object-position: var(--portrait) center }
-  .theater:not(.wide) .film .landing {
-    height: min(86vw, 61%);
-    mask-image: linear-gradient(black 70%, transparent);
+  .theater:not(.wide) .film :is(.eagle, .footprint) {
+    height: calc(var(--photo-height) * 1.15);
+    mask-image: linear-gradient(black 76%, transparent);
   }
   .wide .film img { height: 100% }
   .pitch h1 { font-size: clamp(3rem, 13.5vw, 4.65rem) }

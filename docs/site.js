@@ -27,14 +27,23 @@
   const counter = $("#now");
   const clips = $$(".stills div");
   const pictures = $$(".film img");
+  const photo = $("#photo");
   const fps = 24;
   const starts = [0, 96, 168, 288, 384];
-  const names = ["Orbit", "Landing", "Visor", "Coast", "Dawn"];
+  const names = ["Launch", "Eagle", "Visor", "Footprint", "Earthrise"];
   const last = Number(seek.max);
   const pad = value => String(value).padStart(2, "0");
   let frame = Number(seek.value);
-  let shot = 2;
+  let shot = pictures.findIndex(image => image.classList.contains("showing"));
   let raf = 0;
+
+  function creditPhoto() {
+    const id = pictures[shot].dataset.photo;
+    photo.textContent = "NASA / " + id.toUpperCase();
+    photo.href = `https://images-assets.nasa.gov/image/${id}/${id}~orig.jpg`;
+    photo.setAttribute("aria-label", "Original NASA photograph, " + pictures[shot].alt);
+  }
+  creditPhoto();
 
   function state(button, active, label) {
     button.classList.toggle("active", active);
@@ -51,6 +60,7 @@
       shot = next;
       pictures[shot].classList.add("showing");
       clips[shot].classList.add("current");
+      creditPhoto();
     }
     const seconds = Math.floor(frame / fps);
     const remainder = frame % fps;
