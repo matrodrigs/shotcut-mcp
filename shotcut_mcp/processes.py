@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -222,17 +224,68 @@ def run_capture(
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
+@dataclass
+class ClientDiagnostics:
+    executable: str | None = None
+    exit_code: int | None = None
+    stderr: str | None = None
+
+
+def _client_executable(name: str, cwd: Path) -> Path:
+    if os.path.dirname(name):
+        candidates = [cwd / name]
+    else:
+        candidates = [cwd / entry / name for entry in os.get_exec_path()]
+    extensions = [""]
+    if os.name == "nt" and not Path(name).suffix:
+        extensions = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep)
+    for path in candidates:
+        for extension in extensions:
+            candidate = Path(str(path) + extension)
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return candidate
+    raise FileNotFoundError(
+        f"Cannot find the configured executable {name!r}. Check its path and the client's PATH."
+    )
+
+
+def _diagnostic_text(tail: bytearray) -> str | None:
+    value = tail.decode("utf-8", errors="replace")
+    value = re.sub(r"\x1b\[[0-9;]*[A-Za-z]|[\x00-\x08\x0b-\x1f\x7f]", "", value)
+    value = re.sub(
+        r"(?i)(\b(?:authorization|token|api[_-]?key|password|secret)[ \t]*[:=][ \t]*)(?:bearer[ \t]+)?\S+",
+        r"\1[redacted]",
+        value,
+    )
+    return value.strip()[-4096:] or None
+
+
 @contextmanager
-def client_stdio(command: list[str], cwd: Path) -> Iterator[subprocess.Popen[bytes]]:
+def client_stdio(
+    command: list[str], cwd: Path, diagnostics: ClientDiagnostics
+) -> Iterator[subprocess.Popen[bytes]]:
+    diagnostics.executable = str(_client_executable(command[0], cwd))
     with subprocess.Popen(
-        command,
+        [diagnostics.executable, *command[1:]],
         cwd=cwd,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
         creationflags=creation_flags(),
         start_new_session=os.name != "nt",
     ) as child:
+        assert child.stderr is not None
+        descriptor = child.stderr.fileno()
+        tail = bytearray()
+
+        def drain() -> None:
+            with suppress(OSError):
+                while block := os.read(descriptor, 4096):
+                    tail.extend(block)
+                    del tail[:-4096]
+
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
         try:
             yield child
         finally:
@@ -243,6 +296,9 @@ def client_stdio(command: list[str], cwd: Path) -> Iterator[subprocess.Popen[byt
                 child.wait(timeout=1)
             except subprocess.TimeoutExpired:
                 terminate_process(child)
+            reader.join(timeout=1)
+            diagnostics.exit_code = child.poll()
+            diagnostics.stderr = _diagnostic_text(tail)
 
 
 def start_render_supervisor(

@@ -48,21 +48,35 @@ To update a manually installed package, download the new MCPB and install it thr
 
 ## Codex
 
-Use a [source checkout](#source-checkout), then register the server by its absolute path.
+Run the block for your platform from the root of your [source checkout](#source-checkout). It resolves the actual Python and server paths, checks Shotcut and tests the same command over MCP stdio. Registration runs only if both checks succeed.
 
 **Windows PowerShell**
 
 ```powershell
-$pythonExe = py -3 -c "import sys; print(sys.executable)"
-& $pythonExe "C:\path\to\shotcut-mcp\scripts\shotcut_mcp_server.py" --check
-codex mcp add shotcut -- $pythonExe "C:\path\to\shotcut-mcp\scripts\shotcut_mcp_server.py"
+& {
+    $ErrorActionPreference = 'Stop'
+    $server = (Resolve-Path -LiteralPath .\scripts\shotcut_mcp_server.py).Path
+    $pythonExe = py -3 -c "import sys; print(sys.executable)"
+    if ($LASTEXITCODE -ne 0 -or -not $pythonExe) { throw 'Check Python 3.10+.' }
+    & $pythonExe $server --check
+    if ($LASTEXITCODE -ne 0) { throw 'Fix the runtime before registration.' }
+    & $pythonExe $server --check-client -- $pythonExe $server
+    if ($LASTEXITCODE -ne 0) { throw 'Fix the connection before registration.' }
+    codex mcp add shotcut -- $pythonExe $server
+}
 ```
 
 **macOS or Linux**
 
 ```bash
-python3 /absolute/path/to/shotcut-mcp/scripts/shotcut_mcp_server.py --check
-codex mcp add shotcut -- python3 /absolute/path/to/shotcut-mcp/scripts/shotcut_mcp_server.py
+(
+    set -e
+    server="$PWD/scripts/shotcut_mcp_server.py"
+    python_exe=$(python3 -c 'import sys; print(sys.executable)')
+    "$python_exe" "$server" --check
+    "$python_exe" "$server" --check-client -- "$python_exe" "$server"
+    codex mcp add shotcut -- "$python_exe" "$server"
+)
 ```
 
 Use a Python 3.10+ executable. If `py` is unavailable or selects an older installation, use the interpreter's absolute path as described under [Python discovery](#python-discovery-on-windows).
@@ -81,19 +95,35 @@ Run `/reload-plugins` to activate the plugin and `/mcp` to check that Shotcut is
 <details>
 <summary>Manual stdio registration</summary>
 
-Use a [source checkout](#source-checkout), then register the server by its absolute path.
+Run the block for your platform from the root of your [source checkout](#source-checkout). Both runtime and connection checks must succeed before the client command runs.
 
 **Windows PowerShell**
 
 ```powershell
-$pythonExe = py -3 -c "import sys; print(sys.executable)"
-claude mcp add --transport stdio --scope user shotcut -- $pythonExe "C:\path\to\shotcut-mcp\scripts\shotcut_mcp_server.py"
+& {
+    $ErrorActionPreference = 'Stop'
+    $server = (Resolve-Path -LiteralPath .\scripts\shotcut_mcp_server.py).Path
+    $pythonExe = py -3 -c "import sys; print(sys.executable)"
+    if ($LASTEXITCODE -ne 0 -or -not $pythonExe) { throw 'Check Python 3.10+.' }
+    & $pythonExe $server --check
+    if ($LASTEXITCODE -ne 0) { throw 'Fix the runtime before registration.' }
+    & $pythonExe $server --check-client -- $pythonExe $server
+    if ($LASTEXITCODE -ne 0) { throw 'Fix the connection before registration.' }
+    claude mcp add --transport stdio --scope user shotcut -- $pythonExe $server
+}
 ```
 
 **macOS or Linux**
 
 ```bash
-claude mcp add --transport stdio --scope user shotcut -- python3 /absolute/path/to/shotcut-mcp/scripts/shotcut_mcp_server.py
+(
+    set -e
+    server="$PWD/scripts/shotcut_mcp_server.py"
+    python_exe=$(python3 -c 'import sys; print(sys.executable)')
+    "$python_exe" "$server" --check
+    "$python_exe" "$server" --check-client -- "$python_exe" "$server"
+    claude mcp add --transport stdio --scope user shotcut -- "$python_exe" "$server"
+)
 ```
 
 From a source checkout, Claude Code can also use the checked-in `.mcp.json` as project-scoped configuration when it is started from the repository root. Review and approve the server when prompted.
@@ -102,12 +132,12 @@ From a source checkout, Claude Code can also use the checked-in `.mcp.json` as p
 
 ## Other MCP clients
 
-Use a [source checkout](#source-checkout) and configure a local `stdio` server:
+Run both [installation checks](#verify-the-installation) from a [source checkout](#source-checkout) before configuring a local `stdio` server.
 
 | Setting | Value |
 | --- | --- |
 | Name | `shotcut` |
-| Command | Absolute path to your Python 3.10+ interpreter; `python3` also works when discoverable on macOS or Linux |
+| Command | Absolute Python 3.10+ path returned by the successful connection check |
 | Argument | Absolute path to `scripts/shotcut_mcp_server.py` |
 
 Restart the MCP client or open a new task after registration.
@@ -125,21 +155,46 @@ Update it with `git pull --ff-only`, then reconnect the MCP client. This updates
 
 ## Verify the installation
 
-Before connecting a source checkout to an MCP client, run the same entry point with `--check`:
+For a source checkout, run the following blocks from the repository root. The Codex and manual Claude Code instructions already include these checks.
+
+**Windows PowerShell**
 
 ```powershell
-py -3 scripts/shotcut_mcp_server.py --check
+& {
+    $ErrorActionPreference = 'Stop'
+    $server = (Resolve-Path -LiteralPath .\scripts\shotcut_mcp_server.py).Path
+    $pythonExe = py -3 -c "import sys; print(sys.executable)"
+    if ($LASTEXITCODE -ne 0 -or -not $pythonExe) { throw 'Check Python 3.10+.' }
+    & $pythonExe $server --check
+    if ($LASTEXITCODE -ne 0) { throw 'Fix the runtime before registration.' }
+    & $pythonExe $server --check-client -- $pythonExe $server
+    if ($LASTEXITCODE -ne 0) { throw 'Fix the connection before registration.' }
+}
 ```
 
-On macOS or Linux, use `python3 scripts/shotcut_mcp_server.py --check`. The command prints JSON with the actual Python executable and version, detected media tools, runtime diagnostics, and active path policy. It exits without starting MCP: exit code `0` means `runtime_ready` is true; `1` means a runtime check failed. Untested versions with passing checks still return `0`. Use the reported Python executable when registering the server. Do not add `--check` to the client's MCP launch arguments.
+**macOS or Linux**
 
-If the runtime passes but the client reports a closed connection, run the configured launch command after `--` with the same working directory and environment as the client. For example, from the repository on Windows:
+```bash
+(
+    set -e
+    server="$PWD/scripts/shotcut_mcp_server.py"
+    python_exe=$(python3 -c 'import sys; print(sys.executable)')
+    "$python_exe" "$server" --check
+    "$python_exe" "$server" --check-client -- "$python_exe" "$server"
+)
+```
+
+The `--check` report includes the Python executable, version, detected media tools, diagnostic results and active path policy. Exit code `0` means `runtime_ready` is true. An untested version warning alone does not prevent registration.
+
+The `--check-client` report identifies the client working directory (`cwd`), executable, child exit code and the last 4 KiB of stderr. The check negotiates MCP and follows the paginated tool catalog. Exit code `0` means the connection succeeded. Register the verified executable and server path without either check flag.
+
+If a client reports a closed connection, reproduce its command and arguments after `--`. Run the check from that client's working directory or specify it with `--cwd`. For example, this PowerShell command tests whether a registration using bare `python` can launch from the checkout.
 
 ```powershell
-py -3 scripts/shotcut_mcp_server.py --check-client --cwd "C:/path/to/shotcut-mcp" -- python ./scripts/shotcut_mcp_server.py
+py -3 scripts/shotcut_mcp_server.py --check-client --cwd (Get-Location).Path -- python ./scripts/shotcut_mcp_server.py
 ```
 
-Use `python3` on macOS/Linux. Substitute the client's actual executable and argument values. The check negotiates MCP and reads the tool catalog. Its JSON identifies the failing stage (`launch`, `initialize` or `tools/list`); exit code 0 means the client command connected. The command inherits this terminal's environment.
+The check inherits the terminal environment. If it fails, inspect `stage` (`launch`, `initialize` or `tools/list`) and `stderr`. A WindowsApps alias with exit code `9009` usually means the client needs a different Python path. For macOS or Linux, use `python3` and pass the client's actual command after `--`.
 
 The readiness check runs the version commands for Shotcut, Melt, FFprobe, and FFmpeg. If one fails, inspect its path and error in the JSON report.
 
@@ -158,11 +213,7 @@ Get-Command python, py -ErrorAction SilentlyContinue
 py -3 -c "import sys; print(sys.version); print(sys.executable)"
 ```
 
-If `py` finds Python 3.10+, use the printed executable path in manual MCP registration. You can also run the preconnection check directly with that path:
-
-```powershell
-& "C:\path\to\python.exe" "C:\path\to\shotcut-mcp\scripts\shotcut_mcp_server.py" --check
-```
+If `py` finds Python 3.10+, use the printed executable path in manual MCP registration. If only an absolute Python path works, use it to obtain `sys.executable` in the PowerShell blocks above instead of invoking `py -3`.
 
 If neither command works, locate or install Python 3.10+ for the same Windows user who runs the MCP client. The packaged MCPB and default Claude Code adapter launch `python` on Windows, so those routes also require `python --version` to work: correct `PATH` or the Windows **App execution aliases**, then restart the MCP client. An unavailable `python` alias alone does not mean that Python is absent.
 

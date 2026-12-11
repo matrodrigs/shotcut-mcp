@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import html
 import io
 import json
+import os
+import re
 import sys
 import tempfile
 import unittest
@@ -11,9 +14,129 @@ from unittest.mock import patch
 
 from scripts.shotcut_mcp_server import main
 from shotcut_mcp.errors import ToolError
+from shotcut_mcp.server import LATEST_PROTOCOL_VERSION, SERVER_NAME
+from shotcut_mcp.tools import TOOLS
 
 
 class InstallationCheckTests(unittest.TestCase):
+    def test_copyable_registration_commands_verify_the_exact_client_launch(
+        self,
+    ) -> None:
+        docs = Path(__file__).resolve().parents[1] / "docs"
+        guide = (docs / "installation.md").read_text(encoding="utf-8")
+        site = (docs / "index.html").read_text(encoding="utf-8")
+        blocks = [
+            block
+            for block in re.findall(r"```(?:powershell|bash)\n(.*?)\n```", guide, re.S)
+            if " mcp add " in block
+        ]
+        self.assertEqual(len(blocks), 4)
+        for platform in ("windows", "unix"):
+            match = re.search(
+                rf'<code id="{platform}-install-command">(.*?)</code>', site, re.S
+            )
+            self.assertIsNotNone(match)
+            blocks.append(html.unescape(match.group(1)))
+        for block in blocks:
+            with self.subTest(block=block):
+                launch = next(
+                    line.split(" shotcut -- ")[1]
+                    for line in block.splitlines()
+                    if " mcp add " in line
+                )
+                self.assertIn("sys.executable", block)
+                self.assertNotIn("/absolute/path", block)
+                self.assertNotIn("path\\to", block)
+                self.assertLess(
+                    block.index(" --check\n"),
+                    block.index(f" --check-client -- {launch}\n"),
+                )
+                self.assertLess(
+                    block.index(" --check-client "), block.index(" mcp add ")
+                )
+
+    def check_client(self, *command: str) -> dict[str, object]:
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = main(["--check-client", "--", *command])
+        result = json.loads(output.getvalue())
+        self.assertEqual(code, 0 if result["connected"] else 1)
+        return result
+
+    def test_client_check_resolves_a_bare_interpreter_only_on_path(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.dict(os.environ, {"PATH": folder}),
+        ):
+            report = self.check_client(
+                Path(sys.executable).name,
+                "-B",
+                str(
+                    Path(__file__).resolve().parents[1]
+                    / "scripts/shotcut_mcp_server.py"
+                ),
+            )
+        self.assertFalse(report["connected"])
+        self.assertEqual(report["stage"], "launch")
+        self.assertIn("PATH", report["error"])
+        self.assertIsNone(report["exit_code"])
+
+    def test_client_check_reports_exit_code_and_bounded_diagnostics(self) -> None:
+        report = self.check_client(
+            sys.executable,
+            "-B",
+            "-c",
+            "import sys; sys.stderr.write('x'*100000+'failed here'); sys.exit(17)",
+        )
+        self.assertFalse(report["connected"])
+        self.assertEqual(report["exit_code"], 17)
+        self.assertEqual(Path(report["executable"]), Path(sys.executable))
+        self.assertTrue(report["stderr"].endswith("failed here"))
+        self.assertLessEqual(len(report["stderr"]), 4096)
+        self.assertEqual(Path(report["cwd"]), Path.cwd().resolve())
+
+    def test_client_check_filters_credentials_and_control_characters(self) -> None:
+        report = self.check_client(
+            sys.executable,
+            "-B",
+            "-c",
+            "import sys; sys.stderr.write('token=example123 \\x1b[31merror\\x1b[0m\\nAuthorization: Bearer secret-value'); sys.exit(1)",
+        )
+        self.assertIn("error", report["stderr"])
+        for value in ("example123", "secret-value", "\x1b"):
+            self.assertNotIn(value, report["stderr"])
+
+    def test_client_check_counts_the_full_paginated_catalog(self) -> None:
+        with patch.dict(os.environ, {"SHOTCUT_MCP_MAX_MESSAGE_BYTES": "24000"}):
+            report = self.check_client(
+                sys.executable,
+                "-B",
+                str(
+                    Path(__file__).resolve().parents[1]
+                    / "scripts/shotcut_mcp_server.py"
+                ),
+            )
+        self.assertTrue(report["connected"], report)
+        self.assertEqual(report["tool_count"], len(TOOLS))
+        self.assertEqual(report["exit_code"], 0)
+
+    def test_client_check_rejects_a_repeating_catalog_cursor(self) -> None:
+        program = f"""
+import sys, json
+for line in sys.stdin:
+    message=json.loads(line)
+    if 'id' not in message: continue
+    if message['method']=='initialize':
+        result={{'protocolVersion':{LATEST_PROTOCOL_VERSION!r},'serverInfo':{{'name':{SERVER_NAME!r}}}}}
+    else:
+        result={{'tools':[{{'name':'inspect_project'}}],'nextCursor':'same'}}
+    print(json.dumps({{'id':message['id'],'jsonrpc':'2.0','result':result}}),flush=True)
+"""
+        report = self.check_client(sys.executable, "-B", "-c", program)
+        self.assertFalse(report["connected"])
+        self.assertEqual(report["stage"], "tools/list")
+        self.assertIn("cursor", report["error"].lower())
+
     def test_check_reports_interpreter_and_ready_runtime_without_starting_stdio(
         self,
     ) -> None:

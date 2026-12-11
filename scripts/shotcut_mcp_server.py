@@ -8,6 +8,7 @@ import json
 import queue
 import sys
 import threading
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import IO
@@ -18,7 +19,7 @@ if str(PLUGIN_ROOT) not in sys.path:
 
 from shotcut_mcp.errors import ToolError  # noqa: E402
 from shotcut_mcp.platform import compatibility_doctor, status  # noqa: E402
-from shotcut_mcp.processes import client_stdio  # noqa: E402
+from shotcut_mcp.processes import ClientDiagnostics, client_stdio  # noqa: E402
 from shotcut_mcp.protocol import is_array, is_object  # noqa: E402
 from shotcut_mcp.server import (  # noqa: E402
     LATEST_PROTOCOL_VERSION,
@@ -28,7 +29,9 @@ from shotcut_mcp.server import (  # noqa: E402
 from shotcut_mcp.server import main as serve_main  # noqa: E402
 
 
-def _read_reply(stream: IO[bytes], request_id: int) -> dict[str, object]:
+def _read_reply(
+    stream: IO[bytes], request_id: int, timeout: float = 10
+) -> dict[str, object]:
     replies: queue.Queue[bytes] = queue.Queue(1)
 
     def read() -> None:
@@ -39,7 +42,7 @@ def _read_reply(stream: IO[bytes], request_id: int) -> dict[str, object]:
 
     threading.Thread(target=read, daemon=True).start()
     try:
-        line = replies.get(timeout=10)
+        line = replies.get(timeout=timeout)
     except queue.Empty as exc:
         raise ValueError("Server did not reply within 10 seconds.") from exc
     if not line:
@@ -51,20 +54,26 @@ def _read_reply(stream: IO[bytes], request_id: int) -> dict[str, object]:
     reply: object = json.loads(line)
     if (
         not is_object(reply)
+        or type(reply.get("id")) is not int
         or reply.get("id") != request_id
         or reply.get("jsonrpc") != "2.0"
     ):
         raise ValueError("Server returned an unexpected JSON-RPC response.")
     result = reply.get("result")
     if not is_object(result):
+        error = reply.get("error")
+        if is_object(error) and isinstance(message := error.get("message"), str):
+            raise ValueError(f"Server rejected the MCP request: {message[:1024]}")
         raise ValueError("Server rejected the MCP request.")
     return result
 
 
 def _check_client(command: list[str], cwd: Path) -> dict[str, object]:
     stage = "launch"
+    diagnostics = ClientDiagnostics()
+    report: dict[str, object] = {"cwd": str(cwd)}
     try:
-        with client_stdio(command, cwd) as child:
+        with client_stdio(command, cwd, diagnostics) as child:
             assert child.stdin and child.stdout
 
             def send(message: dict[str, object]) -> None:
@@ -103,21 +112,57 @@ def _check_client(command: list[str], cwd: Path) -> dict[str, object]:
                 )
             stage = "tools/list"
             send({"method": "notifications/initialized"})
-            send({"id": 2, "method": "tools/list", "params": {}})
-            tools = _read_reply(child.stdout, 2).get("tools")
-            if not is_array(tools) or not any(
-                is_object(tool) and tool.get("name") == "inspect_project"
-                for tool in tools
-            ):
+            seen: set[str] = set()
+            params: dict[str, str] = {}
+            deadline = time.monotonic() + 10
+            found = False
+            count = 0
+            for request_id in range(2, 66):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ValueError("The catalog exceeded its 10-second deadline.")
+                send({"id": request_id, "method": "tools/list", "params": params})
+                page = _read_reply(child.stdout, request_id, remaining)
+                tools = page.get("tools")
+                if not is_array(tools):
+                    raise ValueError("The server did not return a tool list.")
+                count += len(tools)
+                found = found or any(
+                    is_object(tool) and tool.get("name") == "inspect_project"
+                    for tool in tools
+                )
+                cursor = page.get("nextCursor")
+                if cursor is None:
+                    break
+                if (
+                    not isinstance(cursor, str)
+                    or not 0 < len(cursor) <= 1024
+                    or cursor in seen
+                ):
+                    raise ValueError(
+                        "Server returned an invalid or repeated tool catalog cursor."
+                    )
+                seen.add(cursor)
+                params = {"cursor": cursor}
+            else:
+                raise ValueError("The tool catalog exceeded 64 pages.")
+            if not found:
                 raise ValueError("The tool catalog does not include inspect_project.")
-            return {
-                "connected": True,
-                "protocol_version": version,
-                "tool_count": len(tools),
-                "cwd": str(cwd),
-            }
+            report.update(
+                {
+                    "connected": True,
+                    "protocol_version": version,
+                    "tool_count": count,
+                }
+            )
     except (OSError, ValueError) as exc:
-        return {"connected": False, "stage": stage, "error": str(exc), "cwd": str(cwd)}
+        report.update({"connected": False, "stage": stage, "error": str(exc)})
+    return {
+        **report,
+        "executable": diagnostics.executable,
+        "exit_code": diagnostics.exit_code,
+        "stderr": diagnostics.stderr,
+    }
 
 
 def main(argv: Sequence[str] | None = None) -> int:
