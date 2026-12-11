@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.8.0 (2026-12-11)
+
+### Added
+
+- Compare source images and video samples with `render_source_contact_sheet` before creating a project. Use `render_contact_sheet` to review cuts, markers or exact frames from a saved revision.
+- Request `detail="summary"` from `plan_project_edit` and `validate_project`. Plans show timing changes by track. Validation can check proposed export settings without writing an output.
+- Use `plan_silence_cuts` to detect pauses on an isolated track under background music. Optionally move markers and captions with the cuts.
+- Import UTF-8 SRT files or correct individual cues with `set_subtitle_track` while preserving the existing overlay settings.
+
+### Fixed
+
+- Keep markers and subtitles in place when `remove_range` targets only an empty track. Preserve original timecodes when `update_marker` changes only text or color.
+- Preserve supported SMPTE timing, unique XML identifiers, source ranges, track composition and display aspect ratio during edits. Respect track locks and adjacent transitions, limit cuts to the available range and keep later clips in place on non-ripple trims.
+- Reject previews of empty timelines and out-of-range frames. Keep the original preview when `plan_project_edit` shortens a large response.
+- Exclude generated previews from media discovery, refresh metadata when a file is replaced and restrict quality measurements to the requested interval.
+- Validate rendered media before replacing an output and recover from interruptions during that replacement. `render_status` reports live progress and withholds delivery links if the export is replaced, even during verification of the editable project.
+- Check the MCP client's actual launch command and verify the server path during installation.
+
+### Changed
+
+- Paginate large `tools/list` responses. Oversized plans and validations can return a summary with `result_truncated=true`.
+- Limit `create_project` to 500 initial tracks and clips combined.
+- Distribute reproducible MCPB bundles. The uncompressed bundles are larger to download.
+
 ## 1.7.0 (2026-11-28)
 
 ### Added
