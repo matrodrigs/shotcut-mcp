@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import copy
 import json
 import os
 import sys
@@ -11,7 +10,7 @@ import threading
 from collections.abc import Callable, Mapping
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from functools import partial
+from functools import lru_cache, partial
 from itertools import islice
 from pathlib import Path
 from typing import BinaryIO
@@ -113,9 +112,11 @@ def _error(
     return {"jsonrpc": "2.0", "id": request_id, "error": error}
 
 
-def _tools_for_version(protocol_version: str) -> list[ToolDefinition]:
-    tools = copy.deepcopy(TOOLS)
-    for tool in tools:
+@lru_cache(maxsize=len(SUPPORTED_PROTOCOL_VERSIONS))
+def _encoded_tools(protocol_version: str) -> tuple[bytes, ...]:
+    catalog = []
+    for definition in TOOLS:
+        tool = definition.copy()
         if protocol_version not in STRUCTURED_CONTENT_PROTOCOLS:
             tool.pop("outputSchema", None)
         if protocol_version == "2024-11-05":
@@ -123,10 +124,12 @@ def _tools_for_version(protocol_version: str) -> list[ToolDefinition]:
             tool.pop("annotations", None)
         elif protocol_version == "2025-03-26":
             title = tool.pop("title", None)
-            annotations = tool.setdefault("annotations", {})
-            if title and is_object(annotations):
-                annotations["title"] = title
-    return tools
+            if title:
+                tool["annotations"] = {**tool.get("annotations", {}), "title": title}
+        catalog.append(
+            json.dumps(tool, ensure_ascii=False, separators=(",", ":")).encode()
+        )
+    return tuple(catalog)
 
 
 def _tool_result(
@@ -146,7 +149,7 @@ def _tool_result(
 
     def format_result(data: Mapping[str, object]) -> dict[str, object]:
         if not structured:
-            text = json.dumps(data, ensure_ascii=False, indent=2)
+            text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         elif is_error:
             message = str(data.get("error") or "Tool execution failed.")
             code = data.get("error_code")
@@ -558,7 +561,7 @@ def _list_tools(
 ) -> dict[str, object]:
     if not is_object(params):
         return _error(request_id, -32602, "Invalid tools/list parameters.")
-    tools = _tools_for_version(version)
+    tools = _encoded_tools(version)
     prefix = f"{__version__}/{version}/"
     offset = 0
     if "cursor" in params:
@@ -579,13 +582,9 @@ def _list_tools(
     page: list[ToolDefinition] = []
     result: dict[str, object] = {"tools": page}
     response = {"jsonrpc": "2.0", "id": request_id, "result": result}
-    sizes = [
-        len(json.dumps(t, ensure_ascii=False, separators=(",", ":")).encode())
-        for t in tools
-    ]
     result["nextCursor"] = prefix + str(len(tools))
     overhead = _encoded_size(response) + 1
-    minimum = overhead + max(sizes)
+    minimum = overhead + max(map(len, tools))
     if minimum > limit:
         limits = {"minimum_bytes": minimum, "maximum_bytes": limit}
         return _error(
@@ -601,11 +600,11 @@ def _list_tools(
             },
         )
     used = overhead
-    for tool, size in zip(tools[offset:], sizes[offset:], strict=True):
-        used += size + int(bool(page))
+    for tool in tools[offset:]:
+        used += len(tool) + int(bool(page))
         if used > limit:
             break
-        page.append(tool)
+        page.append(json.loads(tool))
     following = offset + len(page)
     if following < len(tools):
         result["nextCursor"] = prefix + str(following)

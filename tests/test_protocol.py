@@ -730,6 +730,30 @@ class ProtocolNegotiationTests(unittest.TestCase):
                 )
                 self.assertEqual(reply["error"]["code"], -32602)
 
+    def test_client_cannot_modify_another_sessions_tool_contracts(self):
+        for version in ("2025-03-26", "2025-11-25"):
+            session = ProtocolSession(protocol_version=version)
+            tools = handle_request(request("tools/list"), session)["result"]["tools"]
+            tools[0]["annotations"].clear()
+            tools[0]["inputSchema"].clear()
+            fresh = handle_request(request("tools/list"), session)["result"]["tools"][0]
+            self.assertEqual(fresh["inputSchema"]["type"], "object")
+            self.assertTrue(fresh["annotations"]["readOnlyHint"])
+
+    def test_compact_legacy_json_preserves_the_structured_payload(self):
+        message = request(
+            "tools/call",
+            {"name": "shotcut_capabilities", "arguments": {"operation": "trim_item"}},
+        )
+        expected = handle_request(message)["result"]["structuredContent"]
+        for version in ("2024-11-05", "2025-03-26"):
+            result = handle_request(message, ProtocolSession(protocol_version=version))[
+                "result"
+            ]
+            text = result["content"][0]["text"]
+            self.assertEqual(json.loads(text), expected)
+            self.assertNotIn("\n", text)
+
     def make_timeline(self, path: Path, *, missing: bool = False) -> None:
         document = ProjectDocument.new(
             path, width=64, height=64, fps_num=30, fps_den=1, title=""

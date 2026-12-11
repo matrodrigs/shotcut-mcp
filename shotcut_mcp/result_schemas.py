@@ -32,11 +32,9 @@ def _result_schema(
     *,
     additional_properties: bool = True,
 ) -> JsonSchema:
-    result: JsonSchema = {
-        "type": "object",
-        "properties": properties or {},
-        "additionalProperties": additional_properties,
-    }
+    result: JsonSchema = {"type": "object", "properties": properties or {}}
+    if not additional_properties:
+        result["additionalProperties"] = False
     stable_fields = list(properties or {}) if required is None else required
     if stable_fields:
         result["required"] = stable_fields
@@ -72,32 +70,13 @@ NULLABLE_INTEGER: JsonSchema = {"type": ["integer", "null"]}
 NULLABLE_NUMBER: JsonSchema = {"type": ["number", "null"]}
 
 ERROR_OUTPUT_PROPERTIES: dict[str, JsonSchema] = {
-    "error": {"type": "string", "description": "Human-readable failure summary."},
-    "error_type": {
-        "type": "string",
-        "description": "Stable Python exception family retained for compatibility.",
-    },
-    "error_code": {
-        "type": "string",
-        "description": "Stable machine-readable Shotcut MCP error code.",
-    },
-    "recoverable": {
-        "type": "boolean",
-        "description": "Whether the caller can take a safe corrective action.",
-    },
-    "recommended_action": {
-        "type": "string",
-        "description": "Machine-readable next action for the caller.",
-    },
-    "recommended_tool": {
-        "type": ["string", "null"],
-        "description": "MCP tool to call next when one action is preferred.",
-    },
-    "details": {
-        "type": "object",
-        "description": "Bounded structured context specific to the error code.",
-        "additionalProperties": {},
-    },
+    "error": STRING,
+    "error_type": STRING,
+    "error_code": STRING,
+    "recoverable": BOOLEAN,
+    "recommended_action": STRING,
+    "recommended_tool": NULLABLE_STRING,
+    "details": {"type": "object", "additionalProperties": {}},
     "expected_revision": NULLABLE_STRING,
     "current_revision": NULLABLE_STRING,
 }
