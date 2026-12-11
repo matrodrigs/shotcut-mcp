@@ -179,6 +179,78 @@ class RealShotcutIntegrationTests(unittest.TestCase):
                 state["project"]["duration_frames"] - cut["duration_frames"],
             )
 
+            music = path.with_suffix(".wav")
+            subprocess.run(
+                [
+                    str(ffmpeg),
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=300:duration=5",
+                    str(music),
+                ],
+                check=True,
+                timeout=30,
+            )
+            path = path.with_name("mixed.mlt")
+            mixed = create_project(
+                {
+                    "project_path": str(path),
+                    "fps_num": 25,
+                    "width": 96,
+                    "height": 64,
+                    "tracks": [{"kind": "audio", "name": "Music"}],
+                    "clips": [
+                        {"path": str(source)},
+                        {"path": str(music), "track": "Music"},
+                    ],
+                }
+            )
+            srt = path.with_suffix(".srt")
+            srt.write_text(
+                "1\n00:00:04,100 --> 00:00:04,900\nOlá\n", encoding="utf-8-sig"
+            )
+            sub = {"op": "set_subtitle_track", "name": "PT"}
+            captions = edit_project(
+                {
+                    "project_path": str(path),
+                    "expected_revision": mixed["revision"],
+                    "operations": [
+                        dict(sub, srt_path=str(srt)),
+                        dict(sub, updates=[{"index": 0, "text": "Final"}]),
+                    ],
+                }
+            )
+            options = {
+                "project_path": str(path),
+                "expected_revision": captions["revision"],
+                "silence_threshold_db": -45,
+                "margin_seconds": 0.2,
+            }
+            before = path.read_bytes()
+            self.assertEqual(plan_silence_cuts(options)["cuts"], [])
+            speech = plan_silence_cuts(
+                dict(options, analysis_track="V1", ripple_subtitles=True)
+            )
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(len(speech["cuts"]), 1)
+            self.assertEqual(len(speech["affected_tracks"]), 2)
+            saved = edit_project(
+                {
+                    "project_path": str(path),
+                    "expected_revision": captions["revision"],
+                    "operations": speech["operations"],
+                }
+            )
+            self.assertEqual(
+                saved["project"]["duration_frames"], speech["remaining_frames"]
+            )
+            stored = saved["project"]["subtitles"][0]["srt"]
+            self.assertIn("Final", stored)
+            self.assertIn("00:00:01,", stored)
+
     def test_discovery_pages_probe_real_media_and_preserve_unreadable_candidates(
         self,
     ) -> None:

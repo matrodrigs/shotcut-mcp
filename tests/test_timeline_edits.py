@@ -205,6 +205,101 @@ class TimelineEditsTests(unittest.TestCase):
             [3, 30, 30],
         )
 
+    def test_only_real_gaps_shift_annotations_when_removing_an_audio_range(
+        self,
+    ) -> None:
+        self.edit(
+            color(60),
+            dict(op="add_track", kind="audio", name="A1"),
+            dict(op="add_marker", start_frame=15, end_frame=18),
+            dict(
+                op="set_subtitle_track",
+                name="Speech",
+                items=[dict(start_ms=1000, end_ms=1500, text="Hello")],
+            ),
+        )
+        remove = dict(
+            op="remove_range",
+            tracks=["A1"],
+            position_frame=0,
+            duration_frames=10,
+            ripple_markers=True,
+            ripple_subtitles=True,
+        )
+        for gap, srt in (
+            (0, "00:00:01,000 --> 00:00:01,500"),
+            (3, "00:00:00,900 --> 00:00:01,400"),
+        ):
+            with self.subTest(gap=gap):
+                if gap:
+                    self.edit(
+                        dict(
+                            op="insert_gap",
+                            tracks=["A1"],
+                            position_frame=0,
+                            duration_frames=gap,
+                        )
+                    )
+                result, reopened = self.plan_and_save(remove)
+                self.assertEqual(result["removed_range_frames"], gap)
+                self.assertEqual(result["track_count"], int(gap > 0))
+                tracks = {t["name"]: t["duration_frames"] for t in reopened["tracks"]}
+                self.assertEqual(tracks, {"A1": 0, "V1": 60})
+                self.assertIn(srt, reopened["subtitles"][0]["srt"])
+                marker = reopened["markers"][0]
+                self.assertEqual(
+                    (marker["start_frame"], marker["end_frame"]), (15 - gap, 18 - gap)
+                )
+
+    def test_range_edits_resolve_track_aliases_once_and_clip_to_each_track(
+        self,
+    ) -> None:
+        state = self.edit(
+            color(60), dict(op="add_track", kind="video"), color(35, "V2")
+        )
+        selectors = ["V1", state["tracks"][0]["track_id"], "V2"]
+        state = self.edit(
+            dict(
+                op="remove_range",
+                tracks=selectors,
+                position_frame=30,
+                duration_frames=10,
+            )
+        )
+        self.assertEqual([t["duration_frames"] for t in state["tracks"]], [50, 30])
+        for ripple in (True, False):
+            state = self.edit(
+                dict(
+                    op="remove_range",
+                    position_frame=100,
+                    duration_frames=20,
+                    ripple=ripple,
+                )
+            )
+            self.assertEqual([t["duration_frames"] for t in state["tracks"]], [50, 30])
+        state = self.edit(
+            dict(
+                op="insert_gap", tracks=selectors, position_frame=10, duration_frames=3
+            )
+        )
+        self.assertEqual([t["duration_frames"] for t in state["tracks"]], [53, 33])
+
+    def test_range_removal_cleans_only_unreferenced_media(self) -> None:
+        media = self.path.parent / "source.mp4"
+        media.touch()
+        with patch(
+            "shotcut_mcp.project_document.probe_media_raw",
+            return_value={"format": {"duration": "2"}, "streams": []},
+        ):
+            self.edit(dict(op="add_clip", track="V1", path=str(media)), color())
+        state = self.edit(
+            dict(op="remove_range", position_frame=10, duration_frames=10)
+        )
+        self.assertEqual(len(state["resources"]), 1)
+        state = self.edit(dict(op="remove_range", position_frame=0, duration_frames=50))
+        self.assertEqual(state["resources"], [])
+        self.assertEqual(state["duration_frames"], 30)
+
     def test_non_ripple_absolute_trim_compensates_both_edges(self) -> None:
         self.edit(color(), color())
         trim = dict(op="trim_item", track="V1", item_index=0, ripple=False)

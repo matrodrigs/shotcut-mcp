@@ -83,6 +83,150 @@ class ProjectViewTests(unittest.TestCase):
             ProtocolSession(protocol_version=version),
         )
 
+    def test_srt_import_partial_update_and_ripple_preserve_settings(self) -> None:
+        revision = self.make_project(12)
+        source = self.root / "captions.srt"
+        source.write_text(
+            "1\n00:00:00,000 --> 00:00:00,900\nUm\n\n2\n00:00:02,000 --> 00:00:03,500\nDois\n",
+            encoding="utf-8-sig",
+        )
+        sub = {"op": "set_subtitle_track", "name": "French"}
+        with patch(
+            "shotcut_mcp.project.validate_project_file", return_value={"valid": True}
+        ):
+            for operations in (
+                [
+                    dict(
+                        sub,
+                        srt_path=str(source),
+                        language="fra",
+                        burn_in=True,
+                        style={"size": 37},
+                    ),
+                    {
+                        "op": "add_marker",
+                        "start_frame": 90,
+                        "end_frame": 105,
+                        "text": "Next",
+                    },
+                ],
+                [
+                    dict(sub, updates=[{"index": 1, "text": "Voilà\nDeux"}]),
+                    {
+                        "op": "remove_range",
+                        "position_frame": 30,
+                        "duration_frames": 30,
+                        "ripple_subtitles": True,
+                        "ripple_markers": True,
+                    },
+                ],
+            ):
+                response = self.call(
+                    "edit_project",
+                    {
+                        "project_path": str(self.path),
+                        "expected_revision": revision,
+                        "operations": operations,
+                    },
+                )
+                self.assertFalse(response["result"].get("isError"), response)
+                revision = ProjectDocument.load(self.path).revision
+            snapshot = ProjectDocument.load(self.path).snapshot()
+            self.assertIn(
+                "00:00:01,000 --> 00:00:02,500\nVoilà\nDeux",
+                snapshot["subtitles"][0]["srt"],
+            )
+            self.assertEqual(snapshot["markers"][0]["start_frame"], 60)
+            xml = self.path.read_text(encoding="utf8")
+            self.assertIn('name="lang">fra', xml)
+            self.assertIn('name="size">37', xml)
+            for invalid in (
+                {"updates": [{"index": 1, "start_ms": 100}]},
+                {"items": [{"start_ms": 0, "end_ms": 1000, "text": "  \nMessage"}]},
+                {"updates": [{"index": 1, "text": "Message\n\t"}]},
+                {"updates": [{"index": 1, "text": "x"}, {"index": 1, "text": "y"}]},
+                {"updates": [{"index": 55, "text": "x"}]},
+                {"srt_path": str(source)},
+                {"srt_path": str(self.path)},
+            ):
+                source.write_bytes(b"bad srt")
+                response = self.call(
+                    "edit_project",
+                    {
+                        "project_path": str(self.path),
+                        "expected_revision": revision,
+                        "operations": [dict(sub, **invalid)],
+                    },
+                )
+                self.assertTrue(response["result"]["isError"])
+                self.assertEqual(ProjectDocument.load(self.path).revision, revision)
+
+    def test_malformed_srt_never_combines_cues_or_replaces_a_project(self) -> None:
+        revision = self.make_project()
+        source = self.root / "captions.srt"
+        arguments = {
+            "project_path": str(self.path),
+            "expected_revision": revision,
+            "operations": [
+                {"op": "set_subtitle_track", "name": "English", "srt_path": str(source)}
+            ],
+        }
+        with patch(
+            "shotcut_mcp.project.validate_project_file", return_value={"valid": True}
+        ):
+            for data in (
+                b"1\n00:00:00,000 --> 00:00:01,000\nOne\n2\n00:00:01,000 --> 00:00:02,000\nTwo",
+                b"1\n00:00:00,000 --> 00:00:01,000\n\xff",
+                b" " * (2 * 1024 * 1024 + 1),
+            ):
+                source.write_bytes(data)
+                response = self.call("edit_project", arguments)
+                self.assertTrue(response["result"]["isError"])
+                self.assertEqual(ProjectDocument.load(self.path).revision, revision)
+
+    def test_silence_plan_isolates_voice_and_shifts_annotations_once(self) -> None:
+        self.make_project(count=12)
+        doc = ProjectDocument.load(self.path)
+        doc.add_track({"name": "Voice", "kind": "audio"})
+        doc.add_generator(
+            {
+                "track": "Voice",
+                "generator": "color",
+                "duration_frames": 90,
+                "color": "#ffffff",
+            }
+        )
+        self.path.write_bytes(doc.to_bytes())
+        original = ProjectDocument.load(self.path)
+
+        def analyze(path, first, last, _args):
+            self.assertEqual(last, 89)
+            tracks = {
+                t.name: t.properties() for t in ProjectDocument.load(path).tracks()
+            }
+            self.assertEqual(tracks["V1"]["hide"], "2")
+            self.assertNotIn(tracks["Voice"]["hide"], ("2", "3"))
+            return [(0.5, 1.5)]
+
+        with (
+            patch("shotcut_mcp.silence.timeline_silences", side_effect=analyze),
+            patch("shotcut_mcp.silence.preview_edit_operations", return_value={}),
+        ):
+            result = plan_silence_cuts(
+                {
+                    "project_path": str(self.path),
+                    "expected_revision": original.revision,
+                    "analysis_track": "Voice",
+                    "margin_seconds": 0,
+                    "ripple_subtitles": True,
+                }
+            )
+        self.assertEqual(result["remaining_frames"], 90)
+        self.assertEqual(len(result["operations"]), 1)
+        self.assertTrue(result["operations"][0]["ripple_subtitles"])
+        self.assertEqual(len(result["affected_tracks"]), 2)
+        self.assertEqual(ProjectDocument.load(self.path).revision, original.revision)
+
     def test_planned_review_preserves_previous_artifact_on_failure(self) -> None:
         revision = self.make_project()
         target = managed_preview_path(self.path, "plan.mp4")

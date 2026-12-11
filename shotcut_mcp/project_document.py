@@ -17,7 +17,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import SupportsFloat, SupportsIndex, TypeVar
 
-from . import MLT_VERSION, SHOTCUT_VERSION
+from . import MLT_VERSION, SHOTCUT_VERSION, subtitles
 from .errors import ToolError
 from .media import ProbePayload, media_duration, probe_media_raw, shotcut_file_hash
 from .mlt_xml import (
@@ -313,39 +313,6 @@ def _frames_covering_seconds(seconds: float, fps: float) -> int:
     if round(nearest / fps, 6) == seconds:
         return nearest
     return math.ceil(frames)
-
-
-def _srt_time(milliseconds: int) -> str:
-    hours, remainder = divmod(milliseconds, 3_600_000)
-    minutes, remainder = divmod(remainder, 60_000)
-    seconds, millis = divmod(remainder, 1000)
-    return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
-
-
-def _srt(items: list[object]) -> str:
-    object_items = [item for item in items if is_object(item)]
-    if len(object_items) != len(items):
-        raise ToolError("Each subtitle item must be an object.")
-    lines: list[str] = []
-    previous_end = -1
-    for index, item in enumerate(
-        sorted(
-            object_items, key=lambda value: _int(value.get("start_ms"), "start_ms", 0)
-        ),
-        start=1,
-    ):
-        start = _int(item.get("start_ms"), f"items[{index - 1}].start_ms", 0)
-        end = _int(item.get("end_ms"), f"items[{index - 1}].end_ms", 1)
-        text = item.get("text")
-        if not isinstance(text, str) or not text.strip():
-            raise ToolError(f"items[{index - 1}].text must be a non-empty string.")
-        if end <= start:
-            raise ToolError(f"items[{index - 1}].end_ms must be greater than start_ms.")
-        if start < previous_end:
-            raise ToolError("Subtitle items on the same track cannot overlap.")
-        previous_end = end
-        lines.extend([str(index), f"{_srt_time(start)} --> {_srt_time(end)}", text, ""])
-    return "\n".join(lines)
 
 
 MAX_OPERATIONS = 500
@@ -2153,17 +2120,19 @@ class ProjectDocument:
             "position_frame": position,
         }
 
+    def _selected_tracks(self, selectors: object) -> list[TrackRef]:
+        if selectors is None or selectors == "all":
+            return self.tracks()
+        if not is_array(selectors):
+            raise ToolError("tracks must be all or an array of track selectors.")
+        tracks = (self.find_track(item) for item in selectors)
+        return list({track.id: track for track in tracks}.values())
+
     @edit_operation()
     def insert_gap(self, operation: dict[str, object]) -> dict[str, object]:
         duration = _int(operation.get("duration_frames"), "duration_frames", 1)
         position = _int(operation.get("position_frame"), "position_frame", 0)
-        selectors = operation.get("tracks")
-        if selectors is None or selectors == "all":
-            tracks = self.tracks()
-        elif is_array(selectors):
-            tracks = [self.find_track(item) for item in selectors]
-        else:
-            raise ToolError("tracks must be all or an array of track selectors.")
+        tracks = self._selected_tracks(operation.get("tracks"))
         for track in tracks:
             self.place_item(
                 track.playlist,
@@ -2177,31 +2146,21 @@ class ProjectDocument:
     def remove_range(self, operation: dict[str, object]) -> dict[str, object]:
         start = _int(operation.get("position_frame"), "position_frame", 0)
         duration = _int(operation.get("duration_frames"), "duration_frames", 1)
-        ripple = operation.get("ripple", True)
-        if not isinstance(ripple, bool):
-            raise ToolError("ripple must be a boolean.")
-        selectors = operation.get("tracks")
-        if selectors is None or selectors == "all":
-            tracks = self.tracks()
-        elif is_array(selectors):
-            tracks = [self.find_track(item) for item in selectors]
-        else:
-            raise ToolError("tracks must be all or an array of track selectors.")
-        for track in tracks:
-            sequence = self.sequence(track.playlist)
-            left = self.split_sequence_at(sequence, start)
-            right = self.split_sequence_at(sequence, start + duration)
-            if any(self.is_transition(item) for item in sequence[left:right]):
-                raise ToolError("The range contains a transition; remove it first.")
-            replacement = (
-                [] if ripple else [ET.Element("blank", {"length": str(duration)})]
-            )
-            sequence[left:right] = replacement
-            self.replace_sequence(track.playlist, self.consolidate_blanks(sequence))
+        ripple = _boolean(operation.get("ripple", True), "ripple")
+        if not ripple and (
+            operation.get("ripple_markers") or operation.get("ripple_subtitles")
+        ):
+            raise ToolError("Shifting markers and subtitles requires ripple=true.")
+        tracks = self._selected_tracks(operation.get("tracks"))
+        count, removed = self._change_track_ranges(
+            tracks, start, -duration, ripple=ripple
+        )
+        if ripple and removed:
+            self.retime_annotations(operation, start, removed)
         self.update_main_duration()
         return {
-            "removed_range_frames": duration,
-            "track_count": len(tracks),
+            "removed_range_frames": removed,
+            "track_count": count,
             "ripple": ripple,
         }
 
@@ -2637,24 +2596,43 @@ class ProjectDocument:
         container.remove(marker)
         return {"marker_id": marker_id, "removed": True}
 
+    def retime_annotations(
+        self, operation: dict[str, object], start: int, duration: int
+    ) -> None:
+        if _boolean(operation.get("ripple_markers", False), "ripple_markers"):
+            self._shift_markers(start, -duration)
+        if _boolean(operation.get("ripple_subtitles", False), "ripple_subtitles"):
+            first = round(start * 1000 / self.fps)
+            stop = round((start + duration) * 1000 / self.fps)
+            for feed in self.main_tractor().findall("filter"):
+                if _property(feed, "mlt_service") == "subtitle_feed":
+                    original = _property(feed, "text") or ""
+                    changed = subtitles.remove_interval(original, first, stop)
+                    if changed != original:
+                        _set_property(feed, "text", changed)
+
     @edit_operation()
     def set_subtitle_track(self, operation: dict[str, object]) -> dict[str, object]:
         name = operation.get("name")
-        lang = operation.get("language", "por")
-        items = operation.get("items")
-        if not isinstance(name, str) or not name.strip() or not isinstance(lang, str):
-            raise ToolError("name and language must be non-empty strings.")
-        if not is_array(items):
-            raise ToolError("items must be a list.")
+        if not isinstance(name, str) or not name.strip():
+            raise ToolError("name must be a non-empty string.")
         main = self.main_tractor()
-        feed = next(
-            (
-                child
-                for child in main.findall("filter")
-                if _property(child, "mlt_service") == "subtitle_feed"
-                and _property(child, "feed") == name
-            ),
-            None,
+        feeds = [
+            f
+            for f in main.findall("filter")
+            if _property(f, "mlt_service") == "subtitle_feed"
+            and _property(f, "feed") == name
+        ]
+        if len(feeds) > 1:
+            raise ToolError("The subtitle track name is ambiguous.")
+        feed = feeds[0] if feeds else None
+        lang = operation.get(
+            "language", (_property(feed, "lang") if feed is not None else None) or "por"
+        )
+        if not isinstance(lang, str) or not lang.strip():
+            raise ToolError("language must be a non-empty string.")
+        cues = subtitles.edit_cues(
+            operation, _property(feed, "text") if feed is not None else None
         )
         if feed is None:
             feed = ET.Element("filter", {"id": self.new_id("filter_subtitle")})
@@ -2662,10 +2640,14 @@ class ProjectDocument:
             _set_property(feed, "shotcut:hidden", 1)
             main.append(feed)
         _set_property(feed, "feed", name)
-        _set_property(feed, "lang", lang)
-        _set_property(feed, "text", _srt(items))
-        burn_in = _boolean(operation.get("burn_in", False), "burn_in")
-        if burn_in:
+        if not feeds or "language" in operation:
+            _set_property(feed, "lang", lang)
+        _set_property(feed, "text", subtitles.serialize(cues))
+        if "burn_in" in operation:
+            _boolean(operation["burn_in"], "burn_in")
+        if operation.get("burn_in") or (
+            "style" in operation and "burn_in" not in operation
+        ):
             burn = next(
                 (
                     child
@@ -2675,6 +2657,9 @@ class ProjectDocument:
                 ),
                 None,
             )
+            if burn is None and not operation.get("burn_in"):
+                raise ToolError("Set burn_in=true to style a new subtitle overlay.")
+            fresh = burn is None
             if burn is None:
                 burn = ET.Element("filter", {"id": self.new_id("filter_subtitle_burn")})
                 main.append(burn)
@@ -2695,17 +2680,20 @@ class ProjectDocument:
             style = operation.get("style", {})
             if not is_object(style):
                 raise ToolError("style must be an object.")
-            defaults.update(style)
-            for key, value in defaults.items():
+            if {"mlt_service", "feed", "shotcut:filter"} & style.keys():
+                raise ToolError(
+                    "Subtitle style cannot change the service or feed identity."
+                )
+            for key, value in ({**defaults, **style} if fresh else style).items():
                 _set_property(burn, key, value)
-        else:
+        elif operation.get("burn_in") is False:
             for child in list(main.findall("filter")):
                 if (
                     _property(child, "mlt_service") == "subtitle"
                     and _property(child, "feed") == name
                 ):
                     main.remove(child)
-        return {"subtitle_track": name, "language": lang, "item_count": len(items)}
+        return {"subtitle_track": name, "language": lang, "item_count": len(cues)}
 
     @edit_operation()
     def remove_subtitle_track(self, operation: dict[str, object]) -> dict[str, object]:

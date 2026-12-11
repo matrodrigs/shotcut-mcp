@@ -412,6 +412,23 @@ def _authorize_operation_paths(operation: dict[str, object]) -> dict[str, object
 
     result = dict(operation)
     name = result.get("op")
+    if name == "set_subtitle_track" and "srt_path" in result:
+        if "items" in result or "updates" in result:
+            raise ToolError("Supply only one of srt_path, items or updates.")
+        path = expand_path(result.pop("srt_path"))
+        if path.suffix.lower() != ".srt" or not path.is_file():
+            raise ToolError("srt_path must point to a readable .srt file.")
+        limit = 2 * 1024 * 1024
+        try:
+            with path.open("rb") as stream:
+                data = stream.read(limit + 1)
+            if len(data) > limit:
+                raise ToolError("Select an SRT file up to 2 MiB.")
+            result["_srt"] = data.decode("utf-8-sig")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ToolError(
+                "Cannot read captions. Check file access and save as UTF-8 SRT."
+            ) from exc
     field = (
         "path"
         if name in {"add_clip", "replace_item_media"}
