@@ -6,7 +6,6 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from shotcut_mcp.errors import ConflictError, RequestCancelled, ToolError
@@ -47,14 +46,11 @@ class ReviewClipTests(unittest.TestCase):
             "out_frame": 59,
             "expected_revision": self.revision,
         }
-        for name, replacement in (
-            ("discover_executables", SimpleNamespace(melt=Path("melt"))),
-            ("require_executable", Path("melt")),
-            ("ensure_melt_ready", None),
-        ):
-            patcher = patch(f"shotcut_mcp.render.{name}", return_value=replacement)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = patch(
+            "shotcut_mcp.render.require_ready_melt", return_value=Path("melt")
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     @staticmethod
     def _render(

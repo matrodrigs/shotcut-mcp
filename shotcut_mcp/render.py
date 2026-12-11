@@ -10,32 +10,38 @@ import tempfile
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypedDict
 
 from .errors import ConflictError, RequestCancelled, ToolError
 from .platform import (
+    available_encoders,
     discover_executables,
     enforce_project_resource_policy,
-    ensure_melt_ready,
     expand_path,
     require_executable,
+    require_ready_melt,
     run_capture,
     start_render_supervisor,
     terminate_process,
 )
-from .project_snapshot import load_project_render_input
+from .project_snapshot import MarkerSummary, load_project_render_input
 from .protocol import cancellation_requested, is_object, report_progress
 from .render_jobs import (
     TERMINAL_STATUSES,
     RenderJob,
+    expected_streams,
     list_jobs,
     log_path,
+    media_matches,
     read_job,
     read_progress,
+    reconcile_promotion,
     release_gate,
     render_admission,
     render_input_snapshot,
+    render_output,
     request_cancel,
     startup_log_path,
     validate_job_id,
@@ -70,6 +76,7 @@ _RenderStatusFields = TypedDict(
         "editable_project_exists": bool,
         "artifacts": list[RenderArtifact],
         "delivery_complete": bool,
+        "delivery_action": str | None,
     },
 )
 _CancellationStatus = TypedDict(
@@ -194,17 +201,17 @@ SAFE_CONSUMER_PROPERTIES = {
     "width",
 }
 SAFE_SINGLE_FILE_FORMATS = {
-    "avi",
-    "flac",
-    "matroska",
-    "mov",
-    "mp3",
-    "mp4",
-    "mpegts",
-    "mxf",
-    "ogg",
-    "wav",
-    "webm",
+    "avi": {".avi"},
+    "flac": {".flac"},
+    "matroska": {".mkv", ".mka", ".mk3d"},
+    "mov": {".mov", ".qt"},
+    "mp3": {".mp3"},
+    "mp4": {".mp4", ".m4a", ".m4v", ".m4b"},
+    "mpegts": {".ts", ".m2ts", ".mts", ".m2t"},
+    "mxf": {".mxf"},
+    "ogg": {".ogg", ".ogv", ".oga", ".opus"},
+    "wav": {".wav", ".wave"},
+    "webm": {".webm", ".weba"},
 }
 
 
@@ -328,8 +335,7 @@ def render_review_clip(
     width = max(2, int(height * aspect) // 2 * 2)
     height = max(2, int(height) // 2 * 2)
     report_progress(0, 3, "Preparing revision-bound audiovisual review.")
-    melt = require_executable(discover_executables().melt, "melt", "SHOTCUT_MELT_PATH")
-    ensure_melt_ready(melt)
+    melt = require_ready_melt()
     snapshot = RenderInputSnapshot.create(
         project_path, uuid.uuid4().hex, render_input.source, render_input.revision
     )
@@ -430,9 +436,185 @@ def render_review_clip(
         snapshot.cleanup_if_owned()
 
 
+@dataclass(frozen=True)
+class _ExportSettings:
+    output_path: Path
+    overwrite: bool
+    preset: str
+    properties: dict[str, str]
+    streams: set[str]
+
+
+@dataclass(frozen=True)
+class _ExportRange:
+    first: int | None
+    last: int | None
+    frames: int
+    marker_id: str | None = None
+    marker_text: str | None = None
+
+
+def _export_settings(arguments: dict[str, object]) -> _ExportSettings:
+    output_path = expand_path(arguments.get("output_path", ""))
+    overwrite = arguments.get("overwrite", False)
+    if not isinstance(overwrite, bool):
+        raise ToolError("overwrite must be a boolean.")
+    preset = arguments.get("preset", "h264-high")
+    if not isinstance(preset, str) or preset not in RENDER_PRESETS:
+        raise ToolError(f"Invalid preset. Options: {', '.join(RENDER_PRESETS)}")
+    properties = dict(RENDER_PRESETS[preset])
+    properties.update(_consumer_properties(arguments.get("consumer_properties")))
+    streams = expected_streams(properties)
+    fmt = properties["f"].lower()
+    extensions = SAFE_SINGLE_FILE_FORMATS.get(fmt)
+    if extensions and output_path.suffix.lower() not in extensions:
+        raise ToolError(
+            f"The {fmt} container requires a matching file extension ({', '.join(sorted(extensions))}).",
+            code="render_container_mismatch",
+            recommended_action="choose_matching_output_extension_or_format",
+        )
+    if fmt in {"mp3", "flac", "wav"} and "video" in streams:
+        raise ToolError(
+            f"The {fmt} container does not support video.",
+            code="render_container_mismatch",
+            recommended_action="choose_an_audio_preset_or_disable_video",
+        )
+    return _ExportSettings(output_path, overwrite, preset, properties, streams)
+
+
+def _check_video_dimensions(
+    settings: _ExportSettings, width: int | str | None, height: int | str | None
+) -> None:
+    if "video" not in settings.streams:
+        return
+    properties = settings.properties
+    pixel_format = properties.get("pix_fmt", "yuv420p").lower()
+    for key, default in (("width", width), ("height", height)):
+        raw = properties.get(key, default)
+        if raw is None:
+            continue
+        even = "420" in pixel_format or ("422" in pixel_format and key == "width")
+        if (
+            not re.fullmatch(r"[0-9]{1,10}", str(raw))
+            or int(raw) < 2
+            or (even and int(raw) % 2)
+        ):
+            raise ToolError(
+                f"Invalid export {key} {raw!r} for {pixel_format}. "
+                f"Use {'an even integer' if even else 'an integer'} of at least 2 pixels.",
+                code="invalid_render_dimensions",
+                recommended_action="correct_export_dimensions",
+            )
+
+
+def _export_range(
+    arguments: dict[str, object],
+    duration_frames: int,
+    markers: list[MarkerSummary],
+    project_path: Path,
+) -> _ExportRange:
+    if duration_frames <= 0:
+        raise ToolError(
+            "The project has no renderable frames.",
+            code="project_has_no_renderable_frames",
+            recommended_action="inspect_project_and_add_timeline_content",
+            recommended_tool="inspect_project",
+            details={"project_path": str(project_path)},
+        )
+    first, last = arguments.get("in_frame"), arguments.get("out_frame")
+    marker_id = arguments.get("marker_id")
+    marker_text = None
+    if marker_id is not None:
+        if not isinstance(marker_id, str):
+            raise ToolError("marker_id must be a string.")
+        if first is not None or last is not None:
+            raise ToolError("marker_id cannot be combined with in_frame or out_frame.")
+        matches = [marker for marker in markers if marker["marker_id"] == marker_id]
+        if len(matches) != 1:
+            raise ToolError(
+                f"Marker not found uniquely: {marker_id}",
+                code="range_marker_not_found",
+                recommended_action="inspect_project_and_choose_range_marker",
+                recommended_tool="inspect_project",
+                details={"marker_id": marker_id},
+            )
+        marker = matches[0]
+        marker_text = marker.get("text")
+        first, end = marker["start_frame"], marker["end_frame"]
+        if first is None or end is None or end <= first:
+            raise ToolError("marker_id must identify a non-empty range marker.")
+        last = end - 1
+    if first is None and last is None:
+        return _ExportRange(None, None, duration_frames)
+    if first is None or last is None:
+        raise ToolError("in_frame and out_frame must be provided together.")
+    if type(first) is not int or type(last) is not int:
+        raise ToolError("in_frame and out_frame must be integers.")
+    if first < 0 or last < first:
+        raise ToolError("Render range must satisfy 0 <= in_frame <= out_frame.")
+    if last >= duration_frames:
+        raise ToolError(
+            f"out_frame must be below the project duration ({duration_frames})."
+        )
+    return _ExportRange(first, last, last - first + 1, marker_id, marker_text)
+
+
+def _check_encoders(settings: _ExportSettings) -> None:
+    ffmpeg = require_executable(
+        discover_executables().ffmpeg, "ffmpeg", "SHOTCUT_FFMPEG_PATH"
+    )
+    encoders = available_encoders(ffmpeg)
+    for kind in sorted(settings.streams):
+        key = kind[0] + "codec"
+        codec = settings.properties.get(key)
+        if codec and (kind[0].upper(), codec) not in encoders:
+            raise ToolError(
+                f"The installed FFmpeg does not advertise {kind} encoder {codec!r}.",
+                code="render_encoder_unavailable",
+                recommended_action="choose_an_installed_encoder_or_another_preset",
+                recommended_tool="detect_hardware_encoders",
+                details={"encoder": codec, "stream_type": kind},
+            )
+
+
+def export_preflight(
+    project_path: Path,
+    arguments: dict[str, object],
+    *,
+    duration_frames: int,
+    markers: list[MarkerSummary],
+    fps: float,
+    width: int | str | None = None,
+    height: int | str | None = None,
+) -> dict[str, object]:
+    settings = _export_settings(arguments)
+    selection = _export_range(arguments, duration_frames, markers, project_path)
+    _check_video_dimensions(settings, width, height)
+    signature = OutputTransaction.check_destination(
+        settings.output_path,
+        overwrite=settings.overwrite,
+        protected_paths=(project_path,),
+    )
+    _check_encoders(settings)
+    return {
+        "output_path": str(settings.output_path),
+        "preset": settings.preset,
+        "overwrite": settings.overwrite,
+        "output_exists": signature is not None,
+        "in_frame": selection.first if selection.first is not None else 0,
+        "out_frame": selection.last
+        if selection.last is not None
+        else duration_frames - 1,
+        "duration_frames": selection.frames,
+        "duration_seconds": selection.frames / fps,
+        "video": "video" in settings.streams,
+        "audio": "audio" in settings.streams,
+        "consumer_properties": settings.properties,
+    }
+
+
 def start_render(arguments: dict[str, object]) -> RenderJob:
     project_path = expand_path(arguments.get("project_path", ""))
-    output_path = expand_path(arguments.get("output_path", ""))
     if not project_path.is_file():
         raise ToolError(
             f"Project not found: {project_path}",
@@ -440,24 +622,7 @@ def start_render(arguments: dict[str, object]) -> RenderJob:
             recommended_action="check_project_path_and_retry",
             details={"path": str(project_path)},
         )
-    overwrite = arguments.get("overwrite", False)
-    if not isinstance(overwrite, bool):
-        raise ToolError("overwrite must be a boolean.")
-
-    preset = arguments.get("preset", "h264-high")
-    if not isinstance(preset, str) or preset not in RENDER_PRESETS:
-        raise ToolError(f"Invalid preset. Options: {', '.join(RENDER_PRESETS)}")
-    properties = dict(RENDER_PRESETS[preset])
-    properties.update(_consumer_properties(arguments.get("consumer_properties")))
-    raw_in = arguments.get("in_frame")
-    raw_out = arguments.get("out_frame")
-    marker_id = arguments.get("marker_id")
-    if marker_id is not None and not isinstance(marker_id, str):
-        raise ToolError("marker_id must be a string.")
-    if marker_id is not None and (raw_in is not None or raw_out is not None):
-        raise ToolError("marker_id cannot be combined with in_frame or out_frame.")
-    if marker_id is None and (raw_in is None) != (raw_out is None):
-        raise ToolError("in_frame and out_frame must be provided together.")
+    settings = _export_settings(arguments)
     expected_revision = arguments.get("expected_revision")
     if expected_revision is not None and (
         not isinstance(expected_revision, str)
@@ -474,74 +639,14 @@ def start_render(arguments: dict[str, object]) -> RenderJob:
             expected_revision=expected_revision,
             current_revision=project_revision,
         )
-    in_frame: int | None = None
-    out_frame: int | None = None
-    source_duration_frames = render_input.duration_frames
-    marker_text: str | None = None
-    if source_duration_frames <= 0:
-        raise ToolError(
-            "The project has no renderable frames.",
-            code="project_has_no_renderable_frames",
-            recommended_action="inspect_project_and_add_timeline_content",
-            recommended_tool="inspect_project",
-            details={"project_path": str(project_path)},
-        )
-    if raw_in is not None or raw_out is not None or marker_id is not None:
-        if marker_id is not None:
-            markers = [
-                marker
-                for marker in render_input.markers
-                if marker.get("marker_id") == marker_id
-            ]
-            if len(markers) != 1:
-                raise ToolError(
-                    f"Marker not found uniquely: {marker_id}",
-                    code="range_marker_not_found",
-                    recommended_action="inspect_project_and_choose_range_marker",
-                    recommended_tool="inspect_project",
-                    details={"marker_id": marker_id},
-                )
-            marker = markers[0]
-            marker_text = (
-                str(marker.get("text")) if marker.get("text") is not None else None
-            )
-            marker_start = marker.get("start_frame")
-            marker_end = marker.get("end_frame")
-            if (
-                not isinstance(marker_start, int)
-                or not isinstance(marker_end, int)
-                or marker_end <= marker_start
-            ):
-                raise ToolError("marker_id must identify a non-empty range marker.")
-            raw_in = marker_start
-            raw_out = marker_end - 1
-        if raw_in is None:
-            in_frame = 0
-        elif isinstance(raw_in, bool) or not isinstance(raw_in, int):
-            raise ToolError("in_frame must be an integer.")
-        else:
-            in_frame = raw_in
-        if raw_out is None:
-            out_frame = source_duration_frames - 1
-        elif isinstance(raw_out, bool) or not isinstance(raw_out, int):
-            raise ToolError("out_frame must be an integer.")
-        else:
-            out_frame = raw_out
-        if in_frame < 0 or out_frame < in_frame:
-            raise ToolError("Render range must satisfy 0 <= in_frame <= out_frame.")
-        if out_frame >= source_duration_frames:
-            raise ToolError(
-                f"out_frame must be below the project duration ({source_duration_frames})."
-            )
-    range_duration_frames = (
-        out_frame - in_frame + 1
-        if in_frame is not None and out_frame is not None
-        else None
+    selection = _export_range(
+        arguments, render_input.duration_frames, render_input.markers, project_path
     )
-    total_frames = range_duration_frames or source_duration_frames
+    _check_video_dimensions(
+        settings, render_input.profile.get("width"), render_input.profile.get("height")
+    )
     report_progress(0, 4, "Preparing revision-bound render job.")
-    melt = require_executable(discover_executables().melt, "melt", "SHOTCUT_MELT_PATH")
-    ensure_melt_ready(melt)
+    melt = require_ready_melt()
     report_progress(1, 4, "Render toolchain is ready.")
     with render_admission():
         job_id = uuid.uuid4().hex
@@ -554,8 +659,8 @@ def start_render(arguments: dict[str, object]) -> RenderJob:
         try:
             enforce_project_resource_policy(snapshot.path)
             output = OutputTransaction.prepare(
-                output_path,
-                overwrite=overwrite,
+                settings.output_path,
+                overwrite=settings.overwrite,
                 protected_paths=(project_path, snapshot.path),
             )
         except Exception:
@@ -573,21 +678,22 @@ def start_render(arguments: dict[str, object]) -> RenderJob:
             "source_project_path": str(project_path),
             "render_project_path": str(snapshot.path),
             "editable_project_path": str(snapshot.path),
-            "output_path": str(output_path),
+            "output_path": str(settings.output_path),
             "temporary_output_path": str(output.temporary),
             "output_transaction": output.serialize(),
-            "overwrite": overwrite,
-            "preset": preset,
-            "consumer_properties": properties,
-            "in_frame": in_frame,
-            "out_frame": out_frame,
-            "total_frames": total_frames,
-            "range_duration_frames": range_duration_frames or source_duration_frames,
-            "source_duration_frames": source_duration_frames,
+            "overwrite": settings.overwrite,
+            "preset": settings.preset,
+            "consumer_properties": settings.properties,
+            "in_frame": selection.first,
+            "out_frame": selection.last,
+            "total_frames": selection.frames,
+            "frame_rate": render_input.fps,
+            "range_duration_frames": selection.frames,
+            "source_duration_frames": render_input.duration_frames,
             "project_revision": project_revision,
             "rendered_project_revision": project_revision,
-            "marker_id": marker_id,
-            "marker_text": marker_text,
+            "marker_id": selection.marker_id,
+            "marker_text": selection.marker_text,
             "melt_path": str(melt),
             "log_path": str(log_path(job_id)),
             "started_at": time.time(),
@@ -701,37 +807,46 @@ def _artifact_mime_type(path: Path, *, editable: bool = False) -> str:
     return guessed or "application/octet-stream"
 
 
-def _completed_artifacts(metadata: RenderJob) -> list[RenderArtifact]:
+def _delivery_artifacts(
+    metadata: RenderJob, output: Path | None, editable_exists: bool
+) -> tuple[list[RenderArtifact], str | None]:
     if metadata.get("status") != "completed":
-        return []
-    revision = metadata.get("rendered_project_revision") or metadata.get(
-        "project_revision"
-    )
-    editable_value = metadata.get("editable_project_path")
-    output_value = metadata.get("output_path")
+        return [], None
+    snapshot = None
     if (
-        not isinstance(revision, str)
-        or not isinstance(editable_value, str)
-        or not isinstance(output_value, str)
-        or metadata.get("editable_project_verified") is not True
+        output is not None
+        and editable_exists
+        and metadata.get("editable_project_verified")
+        and metadata.get("rendered_project_revision") is not None
     ):
-        return []
-    editable = Path(editable_value)
-    output = Path(output_value)
-    if not output.is_file() or not editable.is_file():
-        return []
-    try:
         snapshot = render_input_snapshot(metadata)
-        if snapshot.path != editable or not snapshot.is_exact():
-            return []
-        return [
+    if "media_signature" not in metadata:
+        return (
+            [],
+            "This older job has no media signature. Its original output cannot be verified.",
+        )
+    if snapshot is not None and not snapshot.is_exact():
+        snapshot = None
+    output_issue = "The original export is missing or the destination now contains a different file."
+    try:
+        if output is None or not media_matches(metadata, output):
+            return [], output_issue
+        output_uri = output.resolve().as_uri()
+    except OSError:
+        return [], output_issue
+    editable_issue = "The exact editable project is missing or no longer matches the rendered revision."
+    if snapshot is None:
+        return [], editable_issue
+    editable = snapshot.path
+    try:
+        artifacts: list[RenderArtifact] = [
             {
                 "kind": "rendered_media",
                 "path": str(output),
-                "uri": output.resolve().as_uri(),
+                "uri": output_uri,
                 "mime_type": _artifact_mime_type(output),
-                "size_bytes": output.stat().st_size,
-                "revision": revision,
+                "size_bytes": metadata["media_signature"][2],
+                "revision": snapshot.revision,
             },
             {
                 "kind": "editable_project",
@@ -739,32 +854,35 @@ def _completed_artifacts(metadata: RenderJob) -> list[RenderArtifact]:
                 "uri": editable.resolve().as_uri(),
                 "mime_type": _artifact_mime_type(editable, editable=True),
                 "size_bytes": editable.stat().st_size,
-                "revision": revision,
+                "revision": snapshot.revision,
             },
         ]
     except OSError:
-        return []
+        return [], editable_issue
+    return artifacts, None
 
 
 def render_status(job_id: object) -> RenderStatus:
     job_id = validate_job_id(job_id)
-    metadata = read_job(job_id)
+    metadata = read_job(job_id, for_status=True)
     with _RUNNING_JOBS_LOCK:
         process = RUNNING_JOBS.get(job_id)
     if process is not None and process.poll() is not None:
         with _RUNNING_JOBS_LOCK:
             RUNNING_JOBS.pop(job_id, None)
-        metadata = read_job(job_id)
+        metadata = read_job(job_id, for_status=True)
     if metadata.get("status") not in TERMINAL_STATUSES:
         worker_pid = metadata.get("worker_pid")
         if isinstance(worker_pid, int) and not process_is_alive(worker_pid):
-            metadata = read_job(job_id)
+            metadata = read_job(job_id, for_status=True)
             if metadata.get("status") not in TERMINAL_STATUSES:
                 renderer_pid = metadata.get("renderer_pid")
                 renderer_alive = isinstance(renderer_pid, int) and process_is_alive(
                     renderer_pid
                 )
-                if renderer_alive:
+                if "media_signature" in metadata:
+                    reconcile_promotion(metadata, render_output(metadata))
+                elif renderer_alive:
                     metadata.update(
                         {
                             "status": "orphaned",
@@ -781,9 +899,7 @@ def render_status(job_id: object) -> RenderStatus:
                             "finished_at": time.time(),
                         }
                     )
-                    OutputTransaction.deserialize(
-                        metadata.get("output_transaction")
-                    ).cleanup()
+                    render_output(metadata).cleanup()
                     _cleanup_render_input(metadata)
                 write_job(metadata)
         elif (
@@ -797,7 +913,7 @@ def render_status(job_id: object) -> RenderStatus:
                     "finished_at": time.time(),
                 }
             )
-            OutputTransaction.deserialize(metadata.get("output_transaction")).cleanup()
+            render_output(metadata).cleanup()
             _cleanup_render_input(metadata)
             write_job(metadata)
     # A typed copy keeps unknown persisted extensions in the public response.
@@ -812,9 +928,12 @@ def render_status(job_id: object) -> RenderStatus:
         else metadata.get("progress_percent")
     )
     output_exists = output_path.is_file()
-    result["output_size_bytes"] = (
-        output_path.stat().st_size if output_path.is_file() else None
-    )
+    if "media_signature" in metadata:
+        result["output_size_bytes"] = metadata.get("output_size_bytes")
+    else:
+        result["output_size_bytes"] = (
+            output_path.stat().st_size if output_exists else None
+        )
     log_tail = log_tail or read_progress(startup_log_path(job_id))[1]
     now = float(metadata.get("finished_at") or time.time())
     result["elapsed_seconds"] = max(0.0, now - float(metadata.get("started_at") or now))
@@ -830,7 +949,13 @@ def render_status(job_id: object) -> RenderStatus:
     result["rendered_project_revision"] = metadata.get(
         "rendered_project_revision"
     ) or metadata.get("project_revision")
-    artifacts = _completed_artifacts(metadata)
+    artifacts, delivery_issue = _delivery_artifacts(
+        result, output_path if output_exists else None, editable_project_exists
+    )
+    delivery_action = None
+    if delivery_issue:
+        result["status_note"] = delivery_issue
+        delivery_action = "verify_paths_or_export_to_new_destination"
     return {
         **result,
         "output_exists": output_exists,
@@ -841,6 +966,7 @@ def render_status(job_id: object) -> RenderStatus:
         "editable_project_exists": editable_project_exists,
         "artifacts": artifacts,
         "delivery_complete": len(artifacts) == 2,
+        "delivery_action": delivery_action,
     }
 
 
@@ -859,7 +985,7 @@ def list_render_jobs(arguments: dict[str, object]) -> dict[str, object]:
 
 def cancel_render(job_id: object) -> RenderStatus | CancellationStatus:
     job_id = validate_job_id(job_id)
-    metadata = read_job(job_id)
+    metadata = read_job(job_id, for_status=True)
     if metadata.get("status") in TERMINAL_STATUSES:
         return render_status(job_id)
     request_cancel(job_id)
@@ -867,7 +993,7 @@ def cancel_render(job_id: object) -> RenderStatus | CancellationStatus:
     while time.monotonic() < deadline:
         if cancellation_requested():
             raise RequestCancelled("Render cancellation request was itself cancelled.")
-        metadata = read_job(job_id)
+        metadata = read_job(job_id, for_status=True)
         if metadata.get("status") in TERMINAL_STATUSES:
             return render_status(job_id)
         time.sleep(0.05)

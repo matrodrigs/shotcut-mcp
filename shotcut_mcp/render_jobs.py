@@ -14,16 +14,31 @@ import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TypedDict, TypeGuard
+from typing import Literal, TypedDict, TypeGuard, get_args
 
 from .errors import ConflictError, ToolError
 from .protocol import is_array, is_object
 from .storage import (
+    OutputTransaction,
     RenderInputSnapshot,
     exclusive_file_lock,
+    file_signature,
     fsync_directory,
     process_is_alive,
 )
+
+RenderStatusName = Literal[
+    "queued",
+    "running",
+    "cancelled",
+    "completed",
+    "failed",
+    "orphaned",
+    "promotion_failed",
+]
+ALL_STATUSES = frozenset(get_args(RenderStatusName))
+TERMINAL_STATUSES = ALL_STATUSES - {"queued", "running"}
+MAX_PROGRESS_SAMPLES = 32
 
 ProgressSample = TypedDict(
     "ProgressSample",
@@ -37,7 +52,7 @@ _RenderJobIdentity = TypedDict("_RenderJobIdentity", {"job_id": str})
 _RenderJobFields = TypedDict(
     "_RenderJobFields",
     {
-        "status": str,
+        "status": RenderStatusName,
         "project_path": str,
         "source_project_path": str,
         "render_project_path": str,
@@ -71,6 +86,8 @@ _RenderJobFields = TypedDict(
         "finished_at": float | None,
         "elapsed_seconds": float | None,
         "average_fps": float | None,
+        "frame_rate": float,
+        "media_signature": list[int],
         "overwrite": bool,
         "editable_project_verified": bool,
         "consumer_properties": dict[str, str],
@@ -183,6 +200,25 @@ def _is_render_job(value: object) -> TypeGuard[RenderJob]:
             item = value[key]
             if not (isinstance(item, bool)):
                 return False
+    if "status" in value and value["status"] not in ALL_STATUSES:
+        return False
+    if "frame_rate" in value:
+        fps = value["frame_rate"]
+        if (
+            not isinstance(fps, (int, float))
+            or isinstance(fps, bool)
+            or not math.isfinite(fps)
+            or fps <= 0
+        ):
+            return False
+    if "media_signature" in value:
+        signature = value["media_signature"]
+        if (
+            not is_array(signature)
+            or len(signature) != 4
+            or not all(type(part) is int for part in signature)
+        ):
+            return False
     properties = value.get("consumer_properties", {})
     if not is_object(properties) or not all(
         isinstance(item, str) for item in properties.values()
@@ -192,6 +228,7 @@ def _is_render_job(value: object) -> TypeGuard[RenderJob]:
     return (
         is_object(value.get("output_transaction", {}))
         and is_array(samples)
+        and len(samples) <= MAX_PROGRESS_SAMPLES
         and all(_is_progress_sample(sample) for sample in samples)
     )
 
@@ -205,14 +242,6 @@ def _owner_key() -> str:
 
 
 JOB_DIR = Path(tempfile.gettempdir()) / f"shotcut-mcp-{_owner_key()}" / "jobs"
-TERMINAL_STATUSES = {
-    "cancelled",
-    "completed",
-    "failed",
-    "orphaned",
-    "promotion_failed",
-}
-ALL_STATUSES = TERMINAL_STATUSES | {"queued", "running"}
 _WINDOWS_TRANSIENT_FILE_ERRORS = {5, 32, 33}
 _WINDOWS_FILE_RETRY_SECONDS = 1.0
 _WINDOWS_FILE_RETRY_INTERVAL = 0.01
@@ -392,7 +421,7 @@ def write_job(metadata: Mapping[str, object]) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def read_job(job_id: str) -> RenderJob:
+def read_job(job_id: str, *, for_status: bool = False) -> RenderJob:
     path = metadata_path(job_id)
     try:
         payload: object = json.loads(_read_job_metadata(path))
@@ -404,7 +433,7 @@ def read_job(job_id: str) -> RenderJob:
             recommended_tool="list_render_jobs",
             details={"job_id": job_id},
         ) from exc
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise ToolError(
             f"Invalid render metadata: {exc}",
             code="invalid_render_metadata",
@@ -412,7 +441,16 @@ def read_job(job_id: str) -> RenderJob:
             recommended_action="report_issue",
             details={"job_id": job_id},
         ) from exc
-    if not _is_render_job(payload) or payload.get("job_id") != job_id:
+    if (
+        not _is_render_job(payload)
+        or payload.get("job_id") != job_id
+        or (
+            for_status
+            and not all(
+                payload.get(field) for field in ("status", "output_path", "log_path")
+            )
+        )
+    ):
         raise ToolError(
             "Invalid render metadata.",
             code="invalid_render_metadata",
@@ -421,6 +459,77 @@ def read_job(job_id: str) -> RenderJob:
             details={"job_id": job_id},
         )
     return payload
+
+
+def render_output(metadata: RenderJob) -> OutputTransaction:
+    output = OutputTransaction.deserialize(metadata.get("output_transaction"))
+    if (
+        metadata.get("output_path", str(output.target)) != str(output.target)
+        or metadata.get("temporary_output_path", str(output.temporary))
+        != str(output.temporary)
+        or (
+            output.initial_signature is not None
+            and metadata.get("overwrite") is not True
+        )
+    ):
+        raise ToolError(
+            "Render output paths do not match the saved transaction.",
+            code="invalid_persistent_render_state",
+            recoverable=False,
+            recommended_action="report_issue",
+            details={
+                "field": "output_transaction",
+                "reason": "inconsistent_transaction",
+            },
+        )
+    return output
+
+
+def expected_streams(properties: dict[str, str]) -> set[str]:
+    disabled = {"1", "yes", "true", "on"}
+    streams = {
+        kind
+        for kind, flag in (("video", "vn"), ("audio", "an"))
+        if properties.get(flag, "0").lower() not in disabled
+    }
+    if not streams:
+        raise ToolError(
+            "An export must enable audio or video.",
+            code="render_streams_disabled",
+            recommended_action="enable_audio_or_video",
+        )
+    return streams
+
+
+def media_matches(metadata: RenderJob, path: Path) -> bool:
+    signature = file_signature(path)
+    return signature is not None and list(signature) == metadata.get("media_signature")
+
+
+def reconcile_promotion(
+    metadata: RenderJob, output: OutputTransaction, error: str | None = None
+) -> None:
+    if media_matches(metadata, output.target):
+        metadata.update(
+            {
+                "status": "completed",
+                "output_size_bytes": metadata["media_signature"][2],
+                "progress_percent": 100,
+                "editable_project_verified": True,
+            }
+        )
+        if error:
+            metadata["status_note"] = (
+                f"The verified output was published. Finalization reported: {error}"
+            )
+    else:
+        metadata["status"] = "promotion_failed"
+        metadata["status_note"] = (
+            "Could not confirm publication of the verified output. "
+            f"Check {output.target} and {output.temporary}. "
+            + (error or "The supervisor exited during promotion.")
+        )
+    metadata["updated_at"] = metadata["finished_at"] = time.time()
 
 
 def render_input_snapshot(metadata: Mapping[str, object]) -> RenderInputSnapshot:

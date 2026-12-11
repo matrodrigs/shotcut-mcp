@@ -31,6 +31,7 @@ class RenderAdmissionTests(unittest.TestCase):
             revision=hashlib.sha256(self.project.read_bytes()).hexdigest(),
             fps=30.0,
             duration_frames=100,
+            profile={"width": "96", "height": "96"},
             markers=[],
         )
         patches = [
@@ -39,13 +40,7 @@ class RenderAdmissionTests(unittest.TestCase):
             patch.object(
                 render, "load_project_render_input", return_value=render_input
             ),
-            patch.object(
-                render,
-                "discover_executables",
-                return_value=SimpleNamespace(melt=Path("melt")),
-            ),
-            patch.object(render, "require_executable", return_value=Path("melt")),
-            patch.object(render, "ensure_melt_ready"),
+            patch.object(render, "require_ready_melt", return_value=Path("melt")),
             patch.object(
                 render,
                 "start_render_supervisor",

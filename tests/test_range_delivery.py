@@ -70,6 +70,7 @@ class RangeRenderAndChapterTests(unittest.TestCase):
             revision=timing["revision"],
             fps=timing.get("fps", 30.0),
             duration_frames=timing["duration_frames"],
+            profile={"width": "96", "height": "96"},
             markers=timing["markers"],
         )
         with (
@@ -78,12 +79,7 @@ class RangeRenderAndChapterTests(unittest.TestCase):
                 "shotcut_mcp.render.load_project_render_input",
                 return_value=render_input,
             ),
-            patch(
-                "shotcut_mcp.render.discover_executables",
-                return_value=SimpleNamespace(melt=Path("melt")),
-            ),
-            patch("shotcut_mcp.render.require_executable", return_value=Path("melt")),
-            patch("shotcut_mcp.render.ensure_melt_ready"),
+            patch("shotcut_mcp.render.require_ready_melt", return_value=Path("melt")),
             patch("shotcut_mcp.render.subprocess.Popen", return_value=fake_process),
             patch("shotcut_mcp.render.threading.Thread", return_value=fake_thread),
         ):

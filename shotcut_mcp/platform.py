@@ -162,6 +162,7 @@ __all__ = [
     "MLT_ENVIRONMENT_KEYS",
     "Executables",
     "analyze_media_quality",
+    "available_encoders",
     "compatibility_doctor",
     "creation_flags",
     "describe_service",
@@ -1594,18 +1595,7 @@ def _hardware_encoder_candidates() -> dict[str, list[str]]:
     return common
 
 
-def detect_hardware_encoders(refresh: object = False) -> dict[str, object]:
-    if not isinstance(refresh, bool):
-        raise ToolError("refresh must be a boolean.")
-    """Smoke-test OS-appropriate FFmpeg encoders without exposing probe files."""
-
-    ffmpeg = require_executable(
-        discover_executables().ffmpeg, "ffmpeg", "SHOTCUT_FFMPEG_PATH"
-    )
-    cache_key = (*runtime_identity(ffmpeg), sys_platform())
-    with _ENCODER_LOCK:
-        if not refresh and cache_key in _ENCODER_CACHE:
-            return _ENCODER_CACHE[cache_key]
+def available_encoders(ffmpeg: Path) -> set[tuple[str, str]]:
     listed = run_capture([str(ffmpeg), "-hide_banner", "-encoders"], timeout=30)
     if listed.returncode:
         diagnostic = (
@@ -1623,9 +1613,26 @@ def detect_hardware_encoders(refresh: object = False) -> dict[str, object]:
                 "diagnostic": diagnostic,
             },
         )
-    advertised = set(
-        re.findall(r"^\s*[A-Z.]{6}\s+([A-Za-z0-9_]+)\s", listed.stdout, re.M)
+    return {
+        (match.group(1), match.group(2))
+        for match in re.finditer(r"^\s*([AV])[A-Z.]{5}\s+(\S+)\s", listed.stdout, re.M)
+        if match.group(2) != "="
+    }
+
+
+def detect_hardware_encoders(refresh: object = False) -> dict[str, object]:
+    """Smoke-test OS-appropriate FFmpeg encoders without exposing probe files."""
+
+    if not isinstance(refresh, bool):
+        raise ToolError("refresh must be a boolean.")
+    ffmpeg = require_executable(
+        discover_executables().ffmpeg, "ffmpeg", "SHOTCUT_FFMPEG_PATH"
     )
+    cache_key = (*runtime_identity(ffmpeg), sys_platform())
+    with _ENCODER_LOCK:
+        if not refresh and cache_key in _ENCODER_CACHE:
+            return _ENCODER_CACHE[cache_key]
+    advertised = {name for kind, name in available_encoders(ffmpeg) if kind == "V"}
     candidates: list[dict[str, object]] = []
     suggestions: dict[str, dict[str, object]] = {}
     software = {"h264": "libx264", "hevc": "libx265", "av1": "libsvtav1"}

@@ -7,7 +7,7 @@ import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Union, get_args, get_origin, get_type_hints, is_typeddict
+from typing import Literal, Union, get_args, get_origin, get_type_hints, is_typeddict
 from unittest.mock import patch
 
 from shotcut_mcp import render_jobs
@@ -23,6 +23,8 @@ def matches_contract(value: object, annotation: object) -> bool:
         return value is None
     origin = get_origin(annotation)
     arguments = get_args(annotation)
+    if origin is Literal:
+        return value in arguments
     if origin in (Union, types.UnionType):
         return any(matches_contract(value, item) for item in arguments)
     if is_typeddict(annotation):
@@ -66,12 +68,15 @@ CANDIDATES = (
     1,
     1.5,
     "value",
+    "running",
+    "completed",
     [],
     {},
     {"codec": "value"},
     {"codec": 1},
     ["value"],
     [1],
+    [1, 2, 3, 4],
     [{}],
     [{"at": 1.0, "percent": None, "frame": None}],
     [{"at": 1.0, "percent": 50.0, "frame": 2}],
@@ -164,6 +169,8 @@ class PayloadContractTests(unittest.TestCase):
             for name, annotation in fields.items()
         }
         full["job_id"] = job_id
+        full["frame_rate"] = 30.0
+        full["media_signature"] = [1, 2, 3, 4]
         cases = [
             (
                 f"missing {name}",
@@ -219,6 +226,11 @@ class PayloadContractTests(unittest.TestCase):
                     valid = (
                         matches_contract(payload, render_jobs.RenderJob)
                         and payload.get("job_id") == job_id
+                        and ("frame_rate" not in payload or payload["frame_rate"] > 0)
+                        and (
+                            "media_signature" not in payload
+                            or len(payload["media_signature"]) == 4
+                        )
                     )
                     if valid:
                         self.assertEqual(render_jobs.read_job(job_id), payload)

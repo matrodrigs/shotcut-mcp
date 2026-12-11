@@ -118,7 +118,7 @@ def publish_new_file(temporary: Path, target: Path) -> None:
         temporary.unlink()
 
 
-def _file_signature(path: Path) -> tuple[int, int, int, int] | None:
+def file_signature(path: Path) -> tuple[int, int, int, int] | None:
     try:
         stat = path.stat()
     except FileNotFoundError:
@@ -146,14 +146,13 @@ class OutputTransaction:
     initial_signature: tuple[int, int, int, int] | None
     initial_mode: int | None
 
-    @classmethod
-    def prepare(
-        cls,
+    @staticmethod
+    def check_destination(
         target: Path,
         *,
         overwrite: bool,
         protected_paths: tuple[Path, ...] = (),
-    ) -> OutputTransaction:
+    ) -> tuple[int, int, int, int] | None:
         for protected in protected_paths:
             if paths_refer_to_same_file(target, protected):
                 raise ToolError(
@@ -162,7 +161,7 @@ class OutputTransaction:
                     recommended_action="choose_another_output_path",
                     details={"path": str(target), "protected_path": str(protected)},
                 )
-        signature = _file_signature(target)
+        signature = file_signature(target)
         if signature is not None and not target.is_file():
             raise ToolError(
                 f"The existing output is not a file: {target}",
@@ -177,6 +176,19 @@ class OutputTransaction:
                 recommended_action="choose_another_output_or_authorize_overwrite",
                 details={"path": str(target)},
             )
+        return signature
+
+    @classmethod
+    def prepare(
+        cls,
+        target: Path,
+        *,
+        overwrite: bool,
+        protected_paths: tuple[Path, ...] = (),
+    ) -> OutputTransaction:
+        signature = cls.check_destination(
+            target, overwrite=overwrite, protected_paths=protected_paths
+        )
         mode = target.stat().st_mode if signature is not None else None
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_name(
@@ -184,7 +196,9 @@ class OutputTransaction:
         )
         return cls(target, temporary, signature, mode)
 
-    def commit(self) -> None:
+    def commit(
+        self, *, verified_signature: tuple[int, int, int, int] | None = None
+    ) -> None:
         if not self.temporary.is_file():
             raise ToolError(
                 "The renderer did not create its temporary output.",
@@ -195,7 +209,17 @@ class OutputTransaction:
         with self.temporary.open("r+b") as handle:
             os.fsync(handle.fileno())
         preserve_posix_mode(self.temporary, self.initial_mode)
-        if _file_signature(self.target) != self.initial_signature:
+        if (
+            verified_signature is not None
+            and file_signature(self.temporary) != verified_signature
+        ):
+            raise ConflictError(
+                "The temporary output changed after verification.",
+                code="render_output_changed",
+                recommended_action="inspect_render_diagnostics",
+                recommended_tool=None,
+            )
+        if file_signature(self.target) != self.initial_signature:
             raise ConflictError(
                 f"The output changed while rendering and was not replaced: {self.target}",
                 code="output_changed",
@@ -238,21 +262,37 @@ class OutputTransaction:
             raise _invalid_persistent_render_state(
                 "Invalid output transaction paths.", "invalid_paths"
             )
+        destination = Path(target)
+        staged = Path(temporary)
+        if (
+            not destination.is_absolute()
+            or staged.parent != destination.parent
+            or not re.fullmatch(
+                rf"\.{re.escape(destination.stem)}\.[0-9a-f]{{32}}\.tmp{re.escape(destination.suffix)}",
+                staged.name,
+            )
+            or staged.is_symlink()
+            or destination.is_symlink()
+            or authorize_path(destination).parent != authorize_path(staged).parent
+        ):
+            raise _invalid_persistent_render_state(
+                "Invalid output transaction paths.", "unexpected_sibling"
+            )
         if signature is not None and (
             not isinstance(signature, list)
             or len(signature) != 4
-            or not all(isinstance(item, int) for item in signature)
+            or not all(type(item) is int for item in signature)
         ):
             raise _invalid_persistent_render_state(
                 "Invalid output transaction signature.", "invalid_signature"
             )
-        if mode is not None and not isinstance(mode, int):
+        if mode is not None and type(mode) is not int:
             raise _invalid_persistent_render_state(
                 "Invalid output transaction mode.", "invalid_mode"
             )
         return cls(
-            Path(target),
-            Path(temporary),
+            destination,
+            staged,
             tuple(signature) if signature is not None else None,
             mode,
         )

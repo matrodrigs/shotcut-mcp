@@ -5,7 +5,6 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from shotcut_mcp import platform, render
@@ -61,14 +60,8 @@ class ManagedPreviewPolicyTests(unittest.TestCase):
                 with (
                     patch.dict(os.environ, {"SHOTCUT_MCP_ALLOWED_ROOTS": str(root)}),
                     patch.object(
-                        render,
-                        "discover_executables",
-                        return_value=SimpleNamespace(melt=Path("melt")),
+                        render, "require_ready_melt", return_value=Path("melt")
                     ),
-                    patch.object(
-                        render, "require_executable", return_value=Path("melt")
-                    ),
-                    patch.object(render, "ensure_melt_ready"),
                 ):
                     for index, request in enumerate(requests):
                         with (

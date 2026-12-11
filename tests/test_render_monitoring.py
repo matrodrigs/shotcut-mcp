@@ -13,7 +13,7 @@ from shotcut_mcp import render as render_module
 from shotcut_mcp import render_jobs, render_worker
 from shotcut_mcp.errors import ToolError
 from shotcut_mcp.storage import OutputTransaction, RenderInputSnapshot
-from tests.render_fixture import start_with_python_renderer
+from tests.render_fixture import start_with_python_renderer, synthetic_ffprobe
 
 
 class RenderMonitoringTests(unittest.TestCase):
@@ -57,6 +57,8 @@ class RenderMonitoringTests(unittest.TestCase):
                         "rendered_project_revision": "original-revision",
                         "artifacts": [],
                         "delivery_complete": False,
+                        "delivery_action": "verify_paths_or_export_to_new_destination",
+                        "status_note": "This older job has no media signature. Its original output cannot be verified.",
                     },
                 )
                 self.assertEqual(
@@ -86,11 +88,16 @@ class RenderMonitoringTests(unittest.TestCase):
                 render_jobs.write_job(
                     {
                         "job_id": job_id,
+                        "status": "running",
                         "project_path": str(source),
                         "render_project_path": str(snapshot.path),
                         "editable_project_path": str(snapshot.path),
                         "project_revision": revision,
                         "output_transaction": output.serialize(),
+                        "output_path": str(output.target),
+                        "temporary_output_path": str(output.temporary),
+                        "frame_rate": 30,
+                        "log_path": str(render_jobs.log_path(job_id)),
                         "consumer_properties": {},
                         "melt_path": sys.executable,
                         "started_at": time.time(),
@@ -100,7 +107,8 @@ class RenderMonitoringTests(unittest.TestCase):
                 render_jobs.release_gate(job_id)
                 tracemalloc.start()
                 try:
-                    self.assertEqual(render_worker.run_worker(job_id), 0)
+                    with synthetic_ffprobe():
+                        self.assertEqual(render_worker.run_worker(job_id), 0)
                     _, peak = tracemalloc.get_traced_memory()
                 finally:
                     tracemalloc.stop()

@@ -14,23 +14,26 @@ from contextlib import suppress
 from typing import BinaryIO
 
 from .errors import ToolError
-from .platform import creation_flags, terminate_process
+from .platform import start_background_process, summarize_media, terminate_process
 from .render_jobs import (
+    MAX_PROGRESS_SAMPLES,
     TERMINAL_STATUSES,
     RenderJob,
     cancel_requested,
     clear_control_files,
+    expected_streams,
     gate_path,
     log_path,
     read_job,
+    reconcile_promotion,
     render_input_snapshot,
+    render_output,
     validate_job_id,
     write_job,
 )
-from .storage import OutputTransaction
+from .storage import OutputTransaction, RenderInputSnapshot, file_signature
 
 MAX_LOG_BYTES = 512 * 1024
-MAX_PROGRESS_SAMPLES = 32
 MAX_PROGRESS_LINE_CHARS = 16 * 1024
 
 
@@ -57,10 +60,6 @@ class _ProgressLines:
                 self.pending = ""
                 self.discarding = False
         return lines
-
-
-def _stop_renderer(process: subprocess.Popen[bytes]) -> None:
-    terminate_process(process, grace_seconds=5)
 
 
 def _command(metadata: RenderJob, output: OutputTransaction) -> list[str]:
@@ -157,6 +156,66 @@ def _observe_progress(metadata: RenderJob, line: str) -> bool:
     return changed
 
 
+def _verify_media(
+    metadata: RenderJob, output: OutputTransaction
+) -> tuple[int, int, int, int]:
+    signature = file_signature(output.temporary)
+    if signature is None or not signature[2]:
+        raise ToolError("Melt did not produce a nonempty media file.")
+    summary = summarize_media(output.temporary)
+    streams = {
+        stream["type"]: stream
+        for stream in summary["streams"]
+        if stream["type"] in ("audio", "video") and stream["codec"]
+    }
+    required = expected_streams(metadata["consumer_properties"])
+    if required != set(streams):
+        raise ToolError(
+            "The rendered streams do not match the requested export. "
+            f"Expected {sorted(required)}, found {sorted(streams)}."
+        )
+    frames = metadata.get("total_frames")
+    fps = metadata.get("frame_rate")
+    if frames is None or frames <= 0 or fps is None:
+        raise ToolError("Cannot verify the requested export duration.")
+    expected = frames / fps
+    for kind, stream in streams.items():
+        duration = stream["duration_seconds"]
+        if duration is None:
+            duration = summary["duration_seconds"]
+        tolerance = max(1 / fps, 0.1 if kind == "audio" else 0.001)
+        if duration is None or duration <= 0 or abs(duration - expected) > tolerance:
+            raise ToolError(
+                f"The rendered {kind} duration ({duration} s) does not match "
+                f"the requested range ({expected:.6f} s)."
+            )
+    return signature
+
+
+def _publish_verified_media(
+    metadata: RenderJob, output: OutputTransaction, snapshot: RenderInputSnapshot
+) -> None:
+    signature = _verify_media(metadata, output)
+    snapshot.require_exact()
+    if cancel_requested(metadata["job_id"]):
+        metadata["status"] = "cancelled"
+        output.cleanup()
+        snapshot.cleanup_if_owned()
+        return
+    pending = metadata.copy()
+    pending["editable_project_size_bytes"] = snapshot.path.stat().st_size
+    pending["media_signature"] = list(signature)
+    pending["finished_at"] = None
+    write_job(pending)
+    metadata.update(pending)
+    try:
+        output.commit(verified_signature=signature)
+    except (OSError, ToolError) as exc:
+        reconcile_promotion(metadata, output, str(exc))
+    else:
+        reconcile_promotion(metadata, output)
+
+
 def run_worker(job_id: str) -> int:
     validate_job_id(job_id)
     deadline = time.monotonic() + 5
@@ -165,8 +224,8 @@ def run_worker(job_id: str) -> int:
             break
         time.sleep(0.05)
 
-    metadata = read_job(job_id)
-    output = OutputTransaction.deserialize(metadata.get("output_transaction"))
+    metadata = read_job(job_id, for_status=True)
+    output = render_output(metadata)
     snapshot = render_input_snapshot(metadata)
     snapshot.require_exact()
     metadata.update({"worker_pid": os.getpid(), "status": "running"})
@@ -189,13 +248,8 @@ def run_worker(job_id: str) -> int:
         path = log_path(job_id)
         log = _BoundedLog(str(path))
         try:
-            process = subprocess.Popen(
-                _command(metadata, output),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                creationflags=creation_flags(),
-                start_new_session=os.name != "nt",
+            process = start_background_process(
+                _command(metadata, output), capture_output=True
             )
             metadata.update({"renderer_pid": process.pid, "status": "running"})
             write_job(metadata)
@@ -209,7 +263,7 @@ def run_worker(job_id: str) -> int:
             last_write = time.monotonic()
             while process.poll() is None or not reader_finished:
                 if cancel_requested(job_id):
-                    _stop_renderer(process)
+                    terminate_process(process, grace_seconds=5)
                 try:
                     chunk = messages.get(timeout=0.1)
                 except queue.Empty:
@@ -272,26 +326,15 @@ def run_worker(job_id: str) -> int:
             output.cleanup()
             snapshot.cleanup_if_owned()
         else:
-            snapshot.require_exact()
-            try:
-                output.commit()
-            except (OSError, ToolError) as exc:
-                metadata["status"] = "promotion_failed"
-                metadata["status_note"] = (
-                    "Rendering completed, but atomic promotion failed; the temporary "
-                    f"file was retained at {output.temporary}: {exc}"
-                )
-            else:
-                metadata["status"] = "completed"
-                metadata["progress_percent"] = 100
-                metadata["output_size_bytes"] = output.target.stat().st_size
-                metadata["editable_project_size_bytes"] = snapshot.path.stat().st_size
-                metadata["editable_project_verified"] = True
+            _publish_verified_media(metadata, output, snapshot)
         write_job(metadata)
         return 0 if metadata["status"] == "completed" else 1
     except Exception as exc:
         if process is not None:
-            _stop_renderer(process)
+            terminate_process(process, grace_seconds=5)
+        if "media_signature" in metadata:
+            # The rename may already have succeeded. Recovery must compare identities before cleanup.
+            return 1
         output.cleanup()
         snapshot.cleanup_if_owned()
         metadata.update(
@@ -316,10 +359,10 @@ def _record_unhandled_failure(job_id: str, exc: Exception) -> None:
         metadata = read_job(job_id)
     except (OSError, ToolError):
         return
-    if metadata.get("status") in TERMINAL_STATUSES:
+    if metadata.get("status") in TERMINAL_STATUSES or "media_signature" in metadata:
         return
     with suppress(OSError, ToolError, TypeError, ValueError):
-        OutputTransaction.deserialize(metadata.get("output_transaction")).cleanup()
+        render_output(metadata).cleanup()
     with suppress(OSError, ToolError, TypeError, ValueError):
         render_input_snapshot(metadata).cleanup_if_owned()
     now = time.time()
