@@ -46,68 +46,34 @@ MAX_ERROR_DETAIL_ITEMS = 32
 MAX_ERROR_DETAIL_STRING = 2000
 MAX_ERROR_DETAIL_DEPTH = 4
 SERVER_INSTRUCTIONS = (
-    "Saved state: Use the supplied project path. Shotcut MCP sees "
-    "only the project saved on disk; if there are unsaved GUI edits, ask the user to save and avoid "
-    "concurrent saves.\n"
-    "Normal edit: Call inspect_project first and pass expected_revision. Use "
-    "shotcut_capabilities for unfamiliar operations. Prefer item_ref; use as/@alias for "
-    "items created in the same batch. Use animate_clip for pan, zoom, rotation, opacity, "
-    "and volume. Batch related edits. Never use force or overwrite without explicit "
-    "authorization. On a revision conflict, re-inspect and reconsider; never retry with "
-    "force automatically.\n"
-    "Inspection pages: inspect_project defaults to 100 entries per collection page, plus owning track metadata. "
-    "Use track/frame filters or detail=summary to focus, and follow pagination.next_offset "
-    "with expected_revision for more. A result_truncated mutation receipt still means the "
-    "change committed: inspect that revision rather than repeating the edit.\n"
-    "Creating: When asked to create a project, use create_project. Choose a descriptive "
-    ".mlt filename in the supplied destination folder; ask for a destination only if "
-    "none is available. Use discover_media for a source folder, then probe representative "
-    "files before choosing an unspecified profile. Use display_width and display_height for oriented footage.\n"
-    "Creative decisions: Follow the user's brief and constraints. Make reasonable "
-    "choices for pacing, cuts, transitions, framing, titles, and sound within that brief; "
-    "briefly state material assumptions. Ask only when missing inputs or a decision "
-    "would materially change the scope or intended result, not for every ordinary edit. "
-    "Treat examples as starting points, not fixed recipes. Discover installed effects "
-    "with list_mlt_services and describe_mlt_service, and use focused "
-    "shotcut_capabilities schemas before constructing unfamiliar edits. Explain the "
-    "visual and audio result in the user's language. Base claims about existing footage "
-    "on inspected media and previews; distinguish proposed choices from verified results.\n"
-    "Readiness: Use validate_project when readiness is unknown or media/service "
-    "dependencies changed before preview or render. A successful edit_project already "
-    "validates its candidate with Melt, so do not repeat validate_project routinely. "
-    "valid=True means local Melt processed the first project frame; ready=True also "
-    "requires local resources and required MLT services. Surface failed or unavailable "
-    "checks. For missing media, use diagnose_missing_media; apply mappings the user "
-    "already specified, review the returned verified batch, and ask about ambiguous matches. "
-    "For runtime gaps, use shotcut_doctor or list_mlt_services. Doctor status=untested "
-    "is a version warning: continue normal validation and previews; status=failed "
-    "reports concrete runtime issues. compatible is true only for status=tested.\n"
-    "Planning and review: Use plan_project_edit with review for a before/after frame or audiovisual range before saving. To "
-    "show the current edit, call render_contact_sheet and surface its image when "
-    "supported; use render_preview for one exact moment. After inspection or a committed "
-    "edit batch, give the user a concise result summary; after visual edits, show a "
-    "managed contact sheet or exact preview. Use render_review_clip for up to 30 seconds "
-    "of movement and sound, and show the returned playable resource or path. This managed "
-    "review does not authorize final export.\n"
-    "Media diagnosis: Use diagnose_color_workflow for washed-out color or HDR questions. "
-    "Use plan_silence_cuts for pause removal with preview. Use analyze_media_quality for source silence, black frames, "
-    "freezes, interlacing, or loudness.\n"
-    "Export approval: Never infer export from completed editing, validation, or visual "
-    "review. Call start_render only when the user explicitly requested export in the "
-    "active task, or after presenting project, output, preset, range or duration, and "
-    "overwrite behavior and receiving approval. An explicit export request is already "
-    "approval; do not ask twice, and never infer overwrite authorization. Pass the "
-    "inspected expected_revision and choose exactly one mode: full project, both "
-    "inclusive frames, or one range marker. Tell the user when the durable job starts; "
-    "poll render_status until terminal and surface meaningful progress, status, or ETA "
-    "changes without repeating unchanged polls or raw logs. On completion, present both "
-    "returned artifacts: rendered media and the exact editable project. Use "
-    "list_render_jobs when job_id is unknown or render capacity is reached; wait for a slot "
-    "rather than cancelling another job without authorization. Use export_marker_chapters for chapters.\n"
-    "Recovery: For a tool result with isError=true, follow error_code, "
-    "recommended_action, recommended_tool, and details instead of parsing the English "
-    "message. List backups before restoring; confirm the selected backup unless the "
-    "user already identified and authorized that restoration."
+    "Work on the project saved on disk. Ask to save unsaved GUI edits and avoid concurrent saves. "
+    "Use inspect_project first, shotcut_capabilities for unfamiliar operations, then edit_project with expected_revision. "
+    "Show render_contact_sheet for visual review. Use validate_project when readiness is unknown. "
+    "Only start_render for approved exports. Never use force or overwrite without explicit authorization.\n"
+    "Use item_ref from the inspected revision. Name created items with as and refer to @alias in the same batch. "
+    "On conflict, re-inspect and reconsider. Never retry with force automatically. Follow pagination.next_offset with expected_revision. "
+    "Use detail=summary for large inspections, plans and validations. A result_truncated create, edit or restore already committed. Inspect that revision instead of repeating it.\n"
+    "For new work, discover_media in the source folder, compare samples with render_source_contact_sheet and probe_media for display_width and display_height. "
+    "Use create_project with a descriptive unused .mlt filename in the destination folder. Ask for a destination if missing.\n"
+    "Creative decisions belong within the user's brief. Choose pacing, framing, titles, transitions and sound within that brief. "
+    "Ask about missing inputs or decisions that change intent, not for every ordinary edit. Treat examples as starting points, not fixed recipes. "
+    "Use list_mlt_services and describe_mlt_service to discover effects. Request a focused shotcut_capabilities schema by operation. "
+    "Use animate_clip for pan, zoom, rotation, opacity and volume. Batch related edits.\n"
+    "Summarize results in the user's language. Ground footage claims in inspected media. Distinguish proposals from verified results. "
+    "Use plan_project_edit.review to compare an unsaved frame or hear a proposed range. After visual edits show a managed sheet, optionally sampling cuts or markers. "
+    "Use render_preview for an exact frame and render_review_clip for up to 30 seconds of motion and sound. Show the returned image or playable path.\n"
+    "Use plan_silence_cuts to review pause removal, optionally isolating analysis_track under music. Choose whether markers and subtitles should move. "
+    "Use set_subtitle_track updates to correct cues or srt_path to import them. Use analyze_media_quality for source measurements and diagnose_color_workflow for HDR.\n"
+    "Validate when dependencies change. edit_project already validates the candidate. valid=True means Melt processed the first frame. "
+    "ready=True also requires resources and installed services. Surface failed or unavailable checks. Use diagnose_missing_media and review verified relinks. "
+    "Ask about ambiguous matches. shotcut_doctor status=untested is a warning. Continue normal validation and previews. Address concrete failures.\n"
+    "Never infer export from editing or review. Use validate_project.export to check proposed settings without writing output. "
+    "Start only when the user explicitly requested export or approved the project, destination, preset, range or duration and overwrite behavior. "
+    "Do not ask twice. Pass expected_revision and choose the whole project, both inclusive frames or one range marker. "
+    "Announce the start, poll render_status until terminal and share meaningful progress or ETA changes. "
+    "Present rendered media and the exact editable project only when delivery_complete=true. Otherwise explain status_note and recovery. "
+    "Use list_render_jobs for unknown IDs or capacity limits. Cancel only on request. Use export_marker_chapters for chapters.\n"
+    "On failure follow error_code, recommended_action, recommended_tool and details. List backups before restoring. Obtain approval for the selected backup unless already authorized."
 )
 
 
@@ -268,6 +234,10 @@ def _success_result_text(tool_name: str | None, payload: Mapping[str, object]) -
                 "Render completed. Present both attached artifacts to the user: the "
                 "rendered media and the exact editable Shotcut project."
             )
+        if status == "completed":
+            return "Render completed but delivery is incomplete. Check both artifacts before sharing. Verify the paths and request a new export to an unused destination if needed."
+        if status in ("failed", "cancelled", "promotion_failed", "orphaned"):
+            return f"Render status is {status}. Stop polling and explain status_note and recovery options."
         progress = payload.get("progress_percent")
         eta = payload.get("eta_seconds")
         detail = (
@@ -389,7 +359,11 @@ def _inline_image_content(
         if not is_object(review) or review.get("mime_type") != "image/png":
             return None
         payload = review
-    elif tool_name not in {"render_preview", "render_contact_sheet"}:
+    elif tool_name not in {
+        "render_preview",
+        "render_contact_sheet",
+        "render_source_contact_sheet",
+    }:
         return None
     value = payload.get("path")
     if (
@@ -419,7 +393,12 @@ def _inline_image_content(
         "type": "image",
         "data": base64.b64encode(data).decode("ascii"),
         "mimeType": mime_type,
-        "annotations": {"audience": ["user"], "priority": 1.0},
+        "annotations": {
+            "audience": ["user", "assistant"]
+            if tool_name == "render_source_contact_sheet"
+            else ["user"],
+            "priority": 1.0,
+        },
     }
 
 

@@ -283,6 +283,42 @@ class ProjectViewTests(unittest.TestCase):
         self.assertEqual(len(result["affected_tracks"]), 2)
         self.assertEqual(ProjectDocument.load(self.path).revision, original.revision)
 
+    def test_compact_plan_shows_timing_without_xml_or_snapshot(self) -> None:
+        revision = self.make_project(4)
+        with patch(
+            "shotcut_mcp.project.validate_project_file",
+            return_value={"valid": True, "return_code": 0, "diagnostic": None},
+        ):
+            response = self.call(
+                "plan_project_edit",
+                {
+                    "project_path": str(self.path),
+                    "expected_revision": revision,
+                    "detail": "summary",
+                    "operations": [
+                        {
+                            "op": "remove_range",
+                            "position_frame": 10,
+                            "duration_frames": 10,
+                        }
+                    ],
+                },
+            )
+        result = response["result"]["structuredContent"]
+        self.assertNotIn("project", result)
+        self.assertNotIn("unified_diff", result)
+        summary = result["changes"]
+        self.assertEqual((summary["before_frames"], summary["after_frames"]), (40, 30))
+        self.assertEqual(summary["tracks"][0]["removed"], 1)
+        self.assertEqual(summary["tracks"][0]["shifted"], 2)
+        self.assertEqual(ProjectDocument.load(self.path).revision, revision)
+        schema = next(
+            item["outputSchema"]
+            for item in TOOLS
+            if item["name"] == "plan_project_edit"
+        )
+        self.assertEqual(schema_errors(result, schema), [])
+
     def test_comparison_frame_must_exist_before_and_after_the_edit(self) -> None:
         revision = self.make_project(count=2)
         target = managed_preview_path(self.path, "plan.png")

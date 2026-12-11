@@ -35,9 +35,9 @@
       "Interactive"
     ],
     "defaultPrompt": [
-      "Check readiness and source quality; distinguish untested-version warnings from runtime failures and missing media.",
-      "Discover media, create an edit that fits my brief, and preview proposed changes or silence cuts with motion and sound.",
-      "Export this project as H.264, monitor the render, and deliver the video and exact editable project."
+      "Check readiness and source quality. Distinguish version warnings from runtime failures and missing media.",
+      "Compare my footage, create an edit that fits my brief, and preview cuts with captions and sound.",
+      "Check my export settings, render H.264, monitor progress and deliver the verified video and exact editable project."
     ]
   }
 }

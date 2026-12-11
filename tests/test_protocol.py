@@ -704,6 +704,24 @@ class ProtocolValidationTests(unittest.TestCase):
 
 
 class ProtocolNegotiationTests(unittest.TestCase):
+    def make_timeline(self, path: Path, *, missing: bool = False) -> None:
+        document = ProjectDocument.new(
+            path, width=64, height=64, fps_num=30, fps_den=1, title=""
+        )
+        if missing:
+            document.add_generator(
+                {
+                    "track": "V1",
+                    "generator": "color",
+                    "duration_frames": 5,
+                    "color": "#ff0000",
+                }
+            )
+            producer = document.root.find("producer")
+            producer.find("property[@name='resource']").text = "missing.mp4"
+            producer.find("property[@name='mlt_service']").text = "avformat"
+        path.write_bytes(document.to_bytes())
+
     def test_structured_results_do_not_duplicate_the_payload_as_text(self) -> None:
         payload = {"payload": "x" * 10_000}
         session = ProtocolSession(protocol_version="2025-11-25")
@@ -739,6 +757,7 @@ class ProtocolNegotiationTests(unittest.TestCase):
             self.assertIn(phrase, first_window)
         for phrase in (
             "render_contact_sheet",
+            "render_source_contact_sheet",
             "create_project",
             "Creative decisions",
             "within that brief",
@@ -823,10 +842,13 @@ class ProtocolNegotiationTests(unittest.TestCase):
             request("initialize", {"protocolVersion": "2025-03-26"}), session
         )
         listed = handle_request(request("tools/list"), session)
-        tool = listed["result"]["tools"][0]
-        self.assertNotIn("title", tool)
-        self.assertIn("title", tool["annotations"])
-        self.assertNotIn("outputSchema", tool)
+        current = handle_request(request("tools/list"))["result"]["tools"]
+        titles = {tool["name"]: tool["title"] for tool in current}
+        for tool in listed["result"]["tools"]:
+            with self.subTest(tool=tool["name"]):
+                self.assertNotIn("title", tool)
+                self.assertEqual(tool["annotations"]["title"], titles[tool["name"]])
+                self.assertNotIn("outputSchema", tool)
 
     def test_current_tools_publish_described_inputs_outputs_and_local_hints(
         self,
@@ -1183,7 +1205,13 @@ class ProtocolNegotiationTests(unittest.TestCase):
                 alternatives = (
                     3
                     if tool["name"]
-                    in {"create_project", "edit_project", "restore_project_backup"}
+                    in {
+                        "create_project",
+                        "edit_project",
+                        "restore_project_backup",
+                        "plan_project_edit",
+                        "validate_project",
+                    }
                     else 2
                 )
                 self.assertEqual(len(schema.get("oneOf", [])), alternatives)
@@ -1208,26 +1236,31 @@ class ProtocolNegotiationTests(unittest.TestCase):
                 fps_den=1,
                 title="Output contract",
             )
-            payload = {
-                "project": document.snapshot(),
-                "valid": True,
-                "return_code": 0,
-                "diagnostic": None,
-                "ready": True,
-                "checks": {
-                    "resources": {
-                        "status": "passed",
-                        "checked_count": 0,
-                        "missing_resources": [],
-                    },
-                    "mlt_services": {
-                        "status": "passed",
-                        "required": {"producer": ["color"]},
-                        "missing": {},
-                        "errors": {},
-                    },
-                },
-            }
+            document.path.write_bytes(document.to_bytes())
+            with (
+                patch(
+                    "shotcut_mcp.project.validate_project_file",
+                    return_value={"valid": True, "return_code": 0, "diagnostic": None},
+                ),
+                patch(
+                    "shotcut_mcp.project.list_services",
+                    return_value={"services": ["color", "mix", "qtblend"]},
+                ),
+            ):
+                response = handle_request(
+                    request(
+                        "tools/call",
+                        {
+                            "name": "validate_project",
+                            "arguments": {"path": str(document.path)},
+                        },
+                    )
+                )
+            payload = response["result"]["structuredContent"]
+            self.assertTrue(payload["valid"])
+            self.assertEqual(
+                payload["revision"], ProjectDocument.load(document.path).revision
+            )
 
         self.assertEqual(schema_errors(payload, schema), [])
         self.assertNotIn("validator", schema["properties"])
@@ -1280,6 +1313,17 @@ class ProtocolNegotiationTests(unittest.TestCase):
                 )
                 details = response["result"]["structuredContent"]["operations"][name]
                 self.assertEqual(details["example"]["op"], name)
+                self.assertEqual(
+                    schema_errors(details["example"], details["schema"]), []
+                )
+                pending = [details["schema"]]
+                while pending:
+                    shape = pending.pop()
+                    if "items" in shape:
+                        pending.append(shape["items"])
+                    for field, child in shape.get("properties", {}).items():
+                        self.assertTrue(child.get("description"), field)
+                        pending.append(child)
                 self.assertFalse(details["schema"]["additionalProperties"])
 
     def test_animate_clip_contract_uses_creative_values_not_mlt_properties(
@@ -1517,22 +1561,19 @@ class ProtocolNegotiationTests(unittest.TestCase):
     def test_missing_search_root_identifies_the_invalid_directory(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             missing_root = Path(directory) / "missing"
-            document = SimpleNamespace(snapshot=lambda: {"resources": []})
-            with patch(
-                "shotcut_mcp.project.ProjectDocument.load", return_value=document
-            ):
-                response = handle_request(
-                    request(
-                        "tools/call",
-                        {
-                            "name": "diagnose_missing_media",
-                            "arguments": {
-                                "project_path": str(Path(directory) / "project.mlt"),
-                                "search_roots": [str(missing_root)],
-                            },
+            self.make_timeline(Path(directory) / "project.mlt")
+            response = handle_request(
+                request(
+                    "tools/call",
+                    {
+                        "name": "diagnose_missing_media",
+                        "arguments": {
+                            "project_path": str(Path(directory) / "project.mlt"),
+                            "search_roots": [str(missing_root)],
                         },
-                    )
+                    },
                 )
+            )
 
         payload = response["result"]["structuredContent"]
         self.assertEqual(payload["error_code"], "search_root_not_found")
@@ -1580,19 +1621,16 @@ class ProtocolNegotiationTests(unittest.TestCase):
     def test_empty_timeline_reports_no_visual_frame(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             project_path = Path(directory) / "empty.mlt"
-            document = SimpleNamespace(snapshot=lambda: {"duration_frames": 0})
-            with patch(
-                "shotcut_mcp.project.ProjectDocument.load", return_value=document
-            ):
-                response = handle_request(
-                    request(
-                        "tools/call",
-                        {
-                            "name": "render_contact_sheet",
-                            "arguments": {"project_path": str(project_path)},
-                        },
-                    )
+            self.make_timeline(project_path)
+            response = handle_request(
+                request(
+                    "tools/call",
+                    {
+                        "name": "render_contact_sheet",
+                        "arguments": {"project_path": str(project_path)},
+                    },
                 )
+            )
 
         payload = response["result"]["structuredContent"]
         self.assertEqual(payload["error_code"], "no_visual_frame")
@@ -1610,22 +1648,7 @@ class ProtocolNegotiationTests(unittest.TestCase):
             project_path = root / "missing-media.mlt"
             candidate_path = root / "audio-only.mp3"
             candidate_path.write_bytes(b"audio")
-            document = SimpleNamespace(
-                snapshot=lambda: {
-                    "revision": "b" * 64,
-                    "resources": [
-                        {
-                            "reference_id": "resource-1",
-                            "resource": "missing.mp4",
-                            "decoded_resource": "missing.mp4",
-                            "shotcut_hash": None,
-                            "property": "resource",
-                            "resolved_path": str(root / "missing.mp4"),
-                            "exists": False,
-                        }
-                    ],
-                }
-            )
+            self.make_timeline(project_path, missing=True)
             candidate = {
                 "candidate_id": "candidate-1",
                 "path": str(candidate_path),
@@ -1643,9 +1666,6 @@ class ProtocolNegotiationTests(unittest.TestCase):
                 details={"candidate_count": 1},
             )
             with (
-                patch(
-                    "shotcut_mcp.project.ProjectDocument.load", return_value=document
-                ),
                 patch("shotcut_mcp.missing_media._discover_files", return_value=[]),
                 patch(
                     "shotcut_mcp.missing_media._rank_candidates",

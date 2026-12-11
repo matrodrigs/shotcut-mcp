@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import subprocess
 import sys
 import tempfile
 import time
@@ -11,6 +12,8 @@ from unittest.mock import patch
 from shotcut_mcp import render, render_jobs, render_worker
 from shotcut_mcp.errors import ToolError
 from shotcut_mcp.platform import Executables
+from shotcut_mcp.protocol import schema_errors
+from shotcut_mcp.server import handle_request
 from shotcut_mcp.storage import OutputTransaction, RenderInputSnapshot
 from tests.preview_fixture import write_preview_project
 from tests.render_fixture import start_with_python_renderer, synthetic_ffprobe
@@ -40,6 +43,100 @@ class RenderDeliveryTests(unittest.TestCase):
             caught.exception.details["environment_variable"], "SHOTCUT_MELT_PATH"
         )
         self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_validate_project_checks_proposed_exports_without_creating_job_or_output(
+        self,
+    ) -> None:
+        project = self.root / "timeline.mlt"
+        revision = write_preview_project(project)
+        destination = self.root / "new directory" / "trial.mp4"
+        initial = {path: path.read_bytes() for path in self.root.iterdir()}
+        request = {"jsonrpc": "2.0", "id": 1}
+        catalog = handle_request({**request, "method": "tools/list"})["result"]["tools"]
+        schema = next(
+            t["outputSchema"] for t in catalog if t["name"] == "validate_project"
+        )
+        cases = [
+            ({}, None),
+            (
+                {"consumer_properties": {"vcodec": "missingcodec"}},
+                "render_encoder_unavailable",
+            ),
+            ({"consumer_properties": {"height": 95}}, "invalid_render_dimensions"),
+            (
+                {"consumer_properties": {"vn": True, "an": True}},
+                "render_streams_disabled",
+            ),
+            (
+                {"output_path": str(destination.with_suffix(".mov"))},
+                "render_container_mismatch",
+            ),
+            ({"output_path": str(self.output)}, "output_exists"),
+        ]
+        with (
+            patch.object(render_jobs, "JOB_DIR", self.root / "jobs"),
+            patch(
+                "shotcut_mcp.project.validate_project_file",
+                return_value={"valid": True, "return_code": 0, "diagnostic": None},
+            ),
+            patch(
+                "shotcut_mcp.project.list_services",
+                return_value={"services": ["color", "mix", "frei0r.cairoblend"]},
+            ),
+            patch.object(
+                render,
+                "discover_executables",
+                return_value=Executables(None, None, None, Path("ffmpeg")),
+            ),
+            patch(
+                "shotcut_mcp.platform.run_capture",
+                return_value=subprocess.CompletedProcess(
+                    [], 0, " V....D libx264 H.264\n A..... aac AAC\n", ""
+                ),
+            ),
+            patch.object(render, "start_render_supervisor") as launch,
+        ):
+            for overrides, error in cases:
+                with self.subTest(settings=overrides):
+                    arguments = {
+                        "path": str(project),
+                        "detail": "summary",
+                        "export": {
+                            "output_path": str(destination),
+                            "in_frame": 4,
+                            "out_frame": 18,
+                            **overrides,
+                        },
+                    }
+                    reply = handle_request(
+                        {
+                            **request,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "validate_project",
+                                "arguments": arguments,
+                            },
+                        }
+                    )
+                    self.assertIn("result", reply)
+                    result = reply["result"]["structuredContent"]
+                    self.assertEqual(schema_errors(result, schema), [])
+                    self.assertEqual(result["revision"], revision)
+                    self.assertTrue(result["valid"])
+                    advice = result["export"]
+                    self.assertEqual(advice["ok"], error is None, advice)
+                    if error is not None:
+                        self.assertEqual(advice["error_code"], error)
+                    else:
+                        self.assertEqual(advice["duration_frames"], 15)
+                        self.assertEqual(advice["duration_seconds"], 0.5)
+                        self.assertEqual(advice["output_path"], str(destination))
+                        self.assertFalse(advice["output_exists"])
+                        self.assertTrue(advice["audio"] and advice["video"])
+            launch.assert_not_called()
+        self.assertEqual(
+            {path: path.read_bytes() for path in self.root.iterdir()}, initial
+        )
 
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
