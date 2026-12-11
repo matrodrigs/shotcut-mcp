@@ -319,6 +319,77 @@ class ProjectViewTests(unittest.TestCase):
         )
         self.assertEqual(schema_errors(result, schema), [])
 
+    def test_large_plan_and_validation_survive_transport_limits(self) -> None:
+        revision = self.make_project(500)
+        for name, arguments in (
+            ("validate_project", {"path": str(self.path)}),
+            (
+                "plan_project_edit",
+                {
+                    "project_path": str(self.path),
+                    "expected_revision": revision,
+                    "operations": [{"op": "set_notes", "notes": "New"}],
+                    "max_diff_lines": 0,
+                },
+            ),
+        ):
+            for version in ("2025-11-25", "2025-03-26"):
+                with (
+                    self.subTest(name=name, version=version),
+                    patch.dict(os.environ, {"SHOTCUT_MCP_MAX_MESSAGE_BYTES": "24000"}),
+                    patch(
+                        "shotcut_mcp.project.validate_project_file",
+                        return_value={
+                            "valid": True,
+                            "return_code": 0,
+                            "diagnostic": None,
+                        },
+                    ),
+                    patch(
+                        "shotcut_mcp.project.list_services",
+                        return_value={"services": ["color", "qtblend", "mix"]},
+                    ),
+                ):
+                    output = io.BytesIO()
+                    requests = [
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "initialize",
+                            "id": 1,
+                            "params": {"protocolVersion": version},
+                        },
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "tools/call",
+                            "id": 2,
+                            "params": {"name": name, "arguments": arguments},
+                        },
+                    ]
+                    serve(
+                        io.BytesIO(
+                            b"".join(
+                                (json.dumps(req) + "\n").encode() for req in requests
+                            )
+                        ),
+                        output,
+                    )
+                    result = json.loads(output.getvalue().splitlines()[-1])["result"]
+                    payload = result.get("structuredContent") or json.loads(
+                        result["content"][0]["text"]
+                    )
+                    self.assertTrue(payload["result_truncated"])
+                    self.assertNotIn("project", payload)
+                    self.assertEqual(
+                        payload.get("base_revision", payload.get("revision")), revision
+                    )
+                    self.assertIn(
+                        "checks" if name == "validate_project" else "changes", payload
+                    )
+                    schema = next(
+                        item["outputSchema"] for item in TOOLS if item["name"] == name
+                    )
+                    self.assertEqual(schema_errors(payload, schema), [])
+
     def test_comparison_frame_must_exist_before_and_after_the_edit(self) -> None:
         revision = self.make_project(count=2)
         target = managed_preview_path(self.path, "plan.png")

@@ -88,6 +88,14 @@ def _error(
     request_id: object, code: int, message: str, data: object = None
 ) -> dict[str, object]:
     error: dict[str, object] = {"code": code, "message": message}
+    if data is None and code == -32602:
+        data = {
+            "error_code": "invalid_arguments",
+            "recoverable": True,
+            "recommended_action": "correct_arguments_and_retry",
+            "recommended_tool": None,
+            "details": {},
+        }
     if data is not None:
         error["data"] = data
     return {"jsonrpc": "2.0", "id": request_id, "error": error}
@@ -122,39 +130,70 @@ def _tool_result(
         else _message_size_limit() - 256
     )
     structured = protocol_version in STRUCTURED_CONTENT_PROTOCOLS
-    if structured:
-        if is_error:
-            message = str(payload.get("error") or "Tool execution failed.")
-            code = payload.get("error_code")
+    image = None if is_error else _inline_image_content(tool_name, payload)
+
+    def format_result(data: Mapping[str, object]) -> dict[str, object]:
+        if not structured:
+            text = json.dumps(data, ensure_ascii=False, indent=2)
+        elif is_error:
+            message = str(data.get("error") or "Tool execution failed.")
+            code = data.get("error_code")
             text = f"{message} Error code: {code}." if code else message
         else:
-            text = _success_result_text(tool_name, payload)
-    else:
-        text = json.dumps(payload, ensure_ascii=False, indent=2)
-    content: list[dict[str, object]] = [{"type": "text", "text": text}]
-    image = _inline_image_content(tool_name, payload) if not is_error else None
-    if image is not None:
-        content.append(image)
-    if not is_error and protocol_version in RESOURCE_LINK_PROTOCOLS:
-        content.extend(_artifact_resource_links(tool_name, payload))
-    result = {
-        "content": content,
-        "isError": is_error,
-    }
-    if structured:
-        result["structuredContent"] = payload
+            text = _success_result_text(tool_name, data)
+        content: list[dict[str, object]] = [{"type": "text", "text": text}]
+        result: dict[str, object] = {"content": content, "isError": is_error}
+        if structured:
+            result["structuredContent"] = data
+        if not is_error and protocol_version in RESOURCE_LINK_PROTOCOLS:
+            content.extend(_artifact_resource_links(tool_name, data))
+        if image is not None and (tool_name != "plan_project_edit" or "review" in data):
+            content.insert(1, image)
+            if _encoded_size(result, budget) > budget:
+                content.pop(1)
+        return result
+
+    result = format_result(payload)
+    if is_error or payload.get("result_truncated") is True:
+        return result
+    if tool_name in {"plan_project_edit", "validate_project"}:
+        if _encoded_size(result, budget) <= budget:
+            return result
+        summary = dict(payload)
+        summary.update(detail="summary", result_truncated=True)
+        for group in (
+            ("project", "unified_diff", "diff_lines", "diff_truncated"),
+            ("operation_results", "item_bindings", "project_path"),
+            ("checks", "review"),
+            ("diagnostic",),
+        ):
+            for key in group:
+                summary.pop(key, None)
+            candidate = format_result(summary)
+            if _encoded_size(candidate, budget) <= budget:
+                return candidate
+        export = summary.get("export")
+        if is_object(export):
+            summary["export"] = {
+                k: export[k]
+                for k in ("ok", "error_code", "recommended_action")
+                if k in export
+            }
+        validation = summary.get("validation")
+        if is_object(validation):
+            summary["validation"] = {**validation, "diagnostic": None}
+        changes = summary.get("changes")
+        if is_object(changes):
+            summary["changes"] = {**changes, "tracks": []}
+        return format_result(summary)
     committed_field = PROJECT_COMMIT_FIELDS.get(tool_name or "")
     if (
-        not is_error
-        and committed_field is not None
+        committed_field is not None
         and payload.get(committed_field) is True
-        and payload.get("result_truncated") is not True
         and _encoded_size(result, budget) > budget
     ):
         receipt = _commit_receipt(committed_field, payload["revision"])
-        result = _tool_result(
-            receipt, protocol_version, tool_name=tool_name, max_result_bytes=budget
-        )
+        result = format_result(receipt)
         for key in (
             "path",
             "previous_revision",
@@ -166,12 +205,7 @@ def _tool_result(
             if key not in payload:
                 continue
             candidate = {**receipt, key: payload[key]}
-            formatted = _tool_result(
-                candidate,
-                protocol_version,
-                tool_name=tool_name,
-                max_result_bytes=budget,
-            )
+            formatted = format_result(candidate)
             if _encoded_size(formatted, budget) <= budget:
                 receipt = candidate
                 result = formatted
@@ -200,6 +234,8 @@ def _encoded_size(value: object, maximum: int | None = None) -> int:
 
 def _success_result_text(tool_name: str | None, payload: Mapping[str, object]) -> str:
     if payload.get("result_truncated") is True:
+        if tool_name in {"plan_project_edit", "validate_project"}:
+            return "Summary only. Details exceeded the message limit. The saved project is unchanged."
         return "Project change committed. Do not repeat the edit."
     if tool_name == "render_review_clip":
         return "Audiovisual review ready. Show the playable MP4 resource or path; this temporary review is replaced by the next review for this project."
@@ -460,18 +496,85 @@ def _handle_initialize(
         if requested in SUPPORTED_PROTOCOL_VERSIONS
         else LATEST_PROTOCOL_VERSION
     )
+    result: dict[str, object] = {
+        "protocolVersion": protocol,
+        "capabilities": {"tools": {"listChanged": False}},
+        "serverInfo": {"name": SERVER_NAME, "version": __version__},
+        "instructions": SERVER_INSTRUCTIONS,
+    }
+    response = {"jsonrpc": "2.0", "id": request_id, "result": result}
+    limit = _message_size_limit()
+    if _encoded_size(response, limit) + 1 > limit:
+        result["instructions"] = (
+            "Use only saved projects. Inspect with inspect_project, then pass expected_revision. "
+            "Batch related edits. Use shotcut_capabilities for unfamiliar operations. "
+            "Ask before force, overwrite, restore or export unless already authorized. "
+            "Show a managed preview for visual edits. Poll approved renders to a terminal state. "
+            "Increase SHOTCUT_MCP_MAX_MESSAGE_BYTES if the catalog cannot fit."
+        )
+        if _encoded_size(response, limit) + 1 > limit:
+            return _response_size_error(request_id, limit)
     session.protocol_version = protocol
     session.initialized = True
-    return {
-        "jsonrpc": "2.0",
-        "id": request_id,
-        "result": {
-            "protocolVersion": protocol,
-            "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": SERVER_NAME, "version": __version__},
-            "instructions": SERVER_INSTRUCTIONS,
-        },
-    }
+    return response
+
+
+def _list_tools(
+    request_id: object, version: str, params: object, limit: int
+) -> dict[str, object]:
+    if not is_object(params):
+        return _error(request_id, -32602, "Invalid tools/list parameters.")
+    tools = _tools_for_version(version)
+    prefix = f"{__version__}/{version}/"
+    offset = 0
+    if "cursor" in params:
+        cursor = params["cursor"]
+        if not isinstance(cursor, str) or not cursor.startswith(prefix):
+            return _error(request_id, -32602, "Restart tools/list without a cursor.")
+        value = cursor[len(prefix) :]
+        if not (
+            0 < len(value) <= 6
+            and value.isascii()
+            and value.isdecimal()
+            and 0 < int(value) < len(tools)
+        ):
+            return _error(
+                request_id, -32602, "Invalid tools/list cursor. Restart the listing."
+            )
+        offset = int(value)
+    page: list[ToolDefinition] = []
+    result: dict[str, object] = {"tools": page}
+    response = {"jsonrpc": "2.0", "id": request_id, "result": result}
+    sizes = [
+        len(json.dumps(t, ensure_ascii=False, separators=(",", ":")).encode())
+        for t in tools
+    ]
+    result["nextCursor"] = prefix + str(len(tools))
+    overhead = _encoded_size(response) + 1
+    minimum = overhead + max(sizes)
+    if minimum > limit:
+        return _error(
+            request_id,
+            -32603,
+            "Increase SHOTCUT_MCP_MAX_MESSAGE_BYTES to list every tool.",
+            {
+                "minimum_bytes": minimum,
+                "maximum_bytes": limit,
+                "recommended_action": "increase_message_limit",
+            },
+        )
+    used = overhead
+    for tool, size in zip(tools[offset:], sizes[offset:], strict=True):
+        used += size + int(bool(page))
+        if used > limit:
+            break
+        page.append(tool)
+    following = offset + len(page)
+    if following < len(tools):
+        result["nextCursor"] = prefix + str(following)
+    else:
+        del result["nextCursor"]
+    return response
 
 
 def _handle_tool_call(
@@ -529,22 +632,34 @@ def _handle_tool_call(
     validation_errors = schema_errors(arguments, tool["inputSchema"])
     validation_errors.extend(validate_tool_arguments(name, arguments))
     if validation_errors:
-        return _error(
+        reported = [
+            entry[:MAX_ERROR_DETAIL_STRING]
+            for entry in validation_errors[:MAX_ERROR_DETAIL_ITEMS]
+        ]
+        invalid_arguments = _error(
             request_id,
             -32602,
             "Tool arguments do not match the published input contracts.",
             {
-                "validationErrors": validation_errors,
+                "validationErrors": reported,
                 "error_code": "invalid_arguments",
                 "recoverable": True,
                 "recommended_action": "correct_arguments_and_retry",
                 "recommended_tool": name,
                 "details": {
-                    "validation_errors": validation_errors[:MAX_ERROR_DETAIL_ITEMS],
+                    "validation_errors": reported,
                     "validation_error_count": len(validation_errors),
                 },
             },
         )
+        while reported and _encoded_size(invalid_arguments, maximum) + 1 > maximum:
+            if len(reported) > 1:
+                del reported[len(reported) // 2 :]
+            elif len(reported[0]) > 32:
+                reported[0] = reported[0][: len(reported[0]) // 2]
+            else:
+                reported.clear()
+        return invalid_arguments
     try:
         reporter = (
             (
@@ -626,14 +741,12 @@ def handle_request(
     if method in {"ping", "logging/setLevel"}:
         return {"jsonrpc": "2.0", "id": request_id, "result": {}}
     if method == "tools/list":
-        list_params = message.get("params", {})
-        if not is_object(list_params):
-            return _error(request_id, -32602, "Invalid tools/list parameters.")
-        return {
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "result": {"tools": _tools_for_version(active_session.protocol_version)},
-        }
+        return _list_tools(
+            request_id,
+            active_session.protocol_version,
+            message.get("params", {}),
+            max_response_bytes or _message_size_limit(),
+        )
     if method == "tools/call":
         return _handle_tool_call(
             message,
@@ -990,7 +1103,12 @@ class _StdioRuntime:
         if message.get("method") == "tools/call" and "id" in message:
             self._schedule_tool_call(message, respond, max_response_bytes)
             return
-        response = handle_request(message, self.session, self._send_progress)
+        response = handle_request(
+            message,
+            self.session,
+            self._send_progress,
+            max_response_bytes=max_response_bytes,
+        )
         respond(response)
 
 
