@@ -25,7 +25,7 @@ You need **Python 3.10+**, **Shotcut** (recommended **26.11.15**, bundled MLT **
 | Claude Code | Run `/plugin marketplace add matrodrigs/shotcut-mcp`, then `/plugin install shotcut-mcp@matrodrigs` and `/reload-plugins`. [Details and manual setup](docs/installation.md#claude-code). |
 | Other MCP client | Configure a [local stdio server](docs/installation.md#other-mcp-clients). |
 
-The [installation guide](docs/installation.md) includes commands for Windows, macOS, and Linux. No `pip install` is required to run the server. For a source checkout, the guide also shows how to check Python and Shotcut with `scripts/shotcut_mcp_server.py --check` before connecting MCP.
+The [installation guide](docs/installation.md) includes commands for Windows, macOS, and Linux. No `pip install` is required to run the server. For a source checkout, run both [installation checks](docs/installation.md#verify-the-installation). `--check` verifies Python and Shotcut. `--check-client` launches the exact client command, negotiates MCP and counts the tools before registration.
 
 ### 2. Check readiness
 
@@ -49,17 +49,17 @@ You can request adjustments in ordinary language. See the [editing workflow and 
 
 ## Features
 
-- **Edit the timeline:** work with tracks, clips, transitions, speed changes, titles, and subtitles; discover source media in a folder and apply up to 500 operations in one transaction.
-- **Preview a proposed cut:** compare the same frame before and after, or listen to a planned edit before saving. Ask for a pause-removal plan to hear the largest cut and review the full list.
-- **Review the result:** inspect source quality and color, preview proposed changes, and generate frames, contact sheets, or short clips with motion and audio before exporting.
-- **Render and deliver:** export a full project, frame range, or named marker; receive the media and the exact editable project used for that render.
-- **Keep work local:** use effects from your installed MLT build, with revision checks, validation, isolated backups, and atomic file replacement.
+- **Choose footage.** Compare video samples and still images on one contact sheet before creating a project. Inspect rotated phone clips at their display dimensions.
+- **Edit the timeline.** Arrange tracks, clips, transitions, titles and speed changes in batches of up to 500 operations. Import a UTF-8 SRT file or correct a single caption while preserving its styling.
+- **Review proposed changes.** Compare durations by track, see a before-and-after frame or listen to a proposed cut. Isolate narration to find pauses under music and choose whether markers and subtitles move with the cuts.
+- **Check the edit.** Sample around cuts and markers, inspect individual frames or play up to 30 seconds with audio. Request a summary for a large project.
+- **Export and deliver.** Check proposed settings before starting a render. Receive the verified output and its exact editable project when both are available.
 
 See the [full capability reference](docs/reference.md#features) for supported edit operations.
 
 ## Transactional safety
 
-New projects use the Shotcut 26.8.1 / MLT 7.41.0 file format. Edits are checked against the inspected revision, validated with Melt, and backed up before atomically replacing the saved project. Unknown XML is preserved; ambiguous edits are rejected. Preview and render outputs also use temporary files and atomic promotion.
+New projects use the Shotcut 26.8.1 / MLT 7.41.0 file format. Edits are checked against the inspected revision, validated with Melt, and backed up before atomically replacing the saved project. The editor preserves unknown XML and rejects ambiguous edits. Preview and render outputs also use temporary files and atomic promotion.
 
 Each render uses an immutable project snapshot, so later timeline edits cannot change a running export. If export was not already requested, the client confirms the output, preset, range, and overwrite behavior first. An explicit export request does not need a second approval.
 
@@ -67,9 +67,9 @@ Read the [transaction and recovery details](docs/reference.md#transactional-safe
 
 ## Limitations
 
-- The server edits **saved project files**; it cannot see unsaved changes in Shotcut. Let an MCP edit finish before saving the same project in the GUI, then inspect it again.
+- The server sees only **saved project files**. Let an MCP edit finish before saving the same project in the GUI, then inspect it again.
 - Available codecs, filters, fonts, and quality analyzers depend on your local installation.
-- Some ambiguous transitions, speed maps, and cross-track edits are rejected. Changing FPS preserves recognized frame numbers rather than automatically retiming the edit.
+- Some ambiguous transitions, speed maps and timecodes are rejected. Changing FPS preserves recognized frame numbers, so the duration in seconds may change.
 - Network resources and unsafe consumer properties are denied by default. Administrators can restrict filesystem access through the [runtime configuration](docs/reference.md#configuration).
 
 See [all limitations](docs/reference.md#limitations) for speed-map boundaries and recovery behavior.

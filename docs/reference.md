@@ -33,16 +33,17 @@ Detailed capabilities, MCP tools, export presets, and runtime policy for client 
 | `inspect_project` | Inspect saved project state with revision-scoped item references and bounded track, interval, and page selection |
 | `diagnose_color_workflow` | Report normalized media color facts and supported HDR workflow constraints |
 | `diagnose_missing_media` | Search bounded roots by Shotcut hash/basename and optionally render a visual candidate sheet |
-| `plan_silence_cuts` | Measure pauses in the timeline mix and preview the proposed ripple cuts before applying them. |
-| `plan_project_edit` | Validate stable-reference operations and preview their snapshot/XML diff without changing the project |
+| `plan_silence_cuts` | Find pauses in a mix or isolated track and preview the proposed cuts |
+| `plan_project_edit` | Compare track timing and preview an edit before saving, with an optional snapshot and XML diff |
 | `create_project` | Create a Shotcut-compatible multitrack MLT project |
 | `edit_project` | Apply up to 500 timeline operations using stable item references and aliases in one validated transaction, then summarize and visually review relevant changes |
 | `list_mlt_services` | List locally available MLT filters, transitions, producers, consumers, or links |
 | `describe_mlt_service` | Return metadata for one installed MLT service |
-| `validate_project` | Report first-frame Melt `valid` status and dependency-complete `ready` status |
+| `validate_project` | Check first-frame playback, dependencies and optional export settings |
 | `render_preview` | Render a selected frame to PNG, with optional managed output |
 | `render_preview_batch` | Render up to 64 exact frames with bounded per-output outcomes |
-| `render_contact_sheet` | Render exact or evenly sampled frames into one atomic review image |
+| `render_source_contact_sheet` | Compare images and video samples before creating a project |
+| `render_contact_sheet` | Sample the timeline evenly, around cuts or markers, or at exact frames |
 | `render_review_clip` | Render a managed preview of up to 30 seconds with motion and audio for reviewing pacing and transitions |
 | `detect_hardware_encoders` | Distinguish built, advertised, and smoke-tested FFmpeg hardware encoders |
 | `open_in_shotcut` | Open a project or media path in the Shotcut GUI |
@@ -56,6 +57,8 @@ Detailed capabilities, MCP tools, export presets, and runtime policy for client 
 
 Clients receive full JSON schemas, operation examples, revision requirements, stable item-reference guidance, and animation contracts at runtime. Integrators can consult the [behavioral specification](spec.md); the published tool schemas remain the source of truth for request parameters.
 
+For `tools/list`, follow `nextCursor` as the next request's `cursor` until absent. If a single tool cannot fit the configured message limit, the error includes `minimum_bytes`. For an edit, pass its name as `operation` to `shotcut_capabilities` to get one example and all accepted fields.
+
 ## Project inspection
 
 `inspect_project` returns a bounded view of saved state. Use `track` to select a track by name or ID and `in_frame`/`out_frame` to select items overlapping a zero-based inclusive timeline interval. `offset` and `limit` select pages, with a default limit of 100 and a maximum of 500. Pass the inspected `expected_revision` on later pages to reject a changed project instead of combining revisions.
@@ -66,6 +69,8 @@ The default `detail: "full"` keeps nested filter lists and their properties with
 
 Successful create and edit calls normally include the updated project; restores return revision, backup, and validation details. If a successful response would exceed the MCP message budget, the server returns a compact receipt with the tool's success flag (`created`, `edited`, or `restored`) set to true, the saved `revision`, `result_truncated: true`, and `recommended_tool: "inspect_project"`. Paths, backup details, and operation results are included only when they fit. Reinspect the relevant scope to obtain item references for the new revision; do not repeat the committed mutation because its snapshot was omitted.
 
+For large projects, request `detail: "summary"` on `plan_project_edit` or `validate_project` to skip the full snapshot and XML diff. Look at `changes` for duration, gaps and entry positions by track. `affected_track_count` includes tracks beyond the first 50 rows. A full response that exceeds the message budget can return a summary marked `result_truncated: true`. These two calls never save changes.
+
 ## Media discovery
 
 `discover_media` lists known video, audio, and image extensions in `folder_path`. It searches the immediate folder by default; set `recursive: true` for subfolders. Pages default to 50 files and accept up to 200. Reuse the returned `next_cursor` with the same search arguments; a changed listing requires restarting pagination. Extension-based kinds are a discovery hint, not proof that a file can be decoded.
@@ -74,15 +79,23 @@ Set `include_metadata: true` to probe the current page for compact duration, dim
 
 The video fields `width` and `height` are coded dimensions. Choose a new profile using `display_width` and `display_height`, which account for pixel aspect ratio and quarter-turn rotation. An unsupported rotation leaves display dimensions unknown. Both discovery metadata and full probes include `rotation_degrees`.
 
+Use `render_source_contact_sheet` before creating a project. Supply up to 64 frames across `requests`. Each request names a local `path` and optionally either `time_seconds` (default 0) or `samples` (1–12). Match `cells` to the original request by `request_index` and check `skipped` before drawing conclusions. The image lives in managed preview storage near the first suitable source. Normal discovery skips generated previews. If you select their folder directly, copy any desired preview to a permanent source path before editing with it.
+
+## Captions
+
+For `set_subtitle_track`, supply the track `name` and one source. `items` replaces all captions. `srt_path` imports numbered UTF-8 SRT cues from an authorized file up to 2 MiB. `updates` changes up to 500 individual cues by zero-based position in the current SRT. Inspect the full feed before correcting a cue. Each index can appear only once in an update. Times are inclusive `start_ms` and exclusive `end_ms`. Overlapping cues are rejected. A new track defaults to `por` and hidden captions. Omit `language`, `burn_in` or `style` on an existing track to retain those settings.
+
 ## Visual and audio review
 
 Pass `review: {"frame": 12}` to `plan_project_edit` to see the saved frame on the left and proposed frame on the right. For motion and sound, pass `review: {"in_frame": 0, "out_frame": 24}` for the candidate timeline. Both are managed per-project artifacts, replaced by the next plan of the same kind.
 
-Use `plan_silence_cuts` on an inspected revision to analyze up to ten minutes of the timeline mix. By default it considers pauses of at least two seconds below −60 dB and keeps 0.15 seconds at each edge. It skips fully silent windows and cuts crossing recognized transitions. Ripple operations affect unlocked tracks; locked tracks, markers, and subtitles keep their timeline positions. Background music can keep the mix above threshold. The result includes cuts in original timeline order, edit operations in reverse order and an audiovisual preview around the largest cut. Review it and pass the returned operations and revision to `edit_project`.
+Use `plan_silence_cuts` to analyze up to ten minutes. When background music masks pauses, set `analysis_track` to the narration name or ID. The default mix threshold is −60 dB for at least two seconds, with a margin of 0.15 seconds on each side. Review `skipped`, `affected_tracks`, `remaining_frames` and the preview around the longest cut. Fully silent windows and cuts touching transitions are skipped.
+
+The analysis track controls what is measured. Cuts apply to all affected unlocked tracks. Markers and captions stay in place by default. Use `ripple_markers` and `ripple_subtitles` to align them with removals. This can shorten cues or delete those entirely inside a cut. Check the result against any locked tracks. Apply the returned `operations` unchanged with `expected_revision` after review.
 
 For a moved media folder, `diagnose_missing_media` returns up to 500 ready-to-review relink operations with the saved revision. The bounded search must finish and each proposed path must have one verified match; ties and incomplete searches remain available as ranked candidates. Each proposed edit checks the replacement hash again before relinking.
 
-Use `render_preview` for one exact frame, `render_preview_batch` for several separate PNGs, and `render_contact_sheet` for one comparison image. Omit the output path on a single preview or contact sheet to use managed storage; small images can be displayed directly by the client.
+Pass `expected_revision` to bind image previews to the inspected project. Use `render_preview` for one exact frame, `render_preview_batch` for several separate PNGs, and `render_contact_sheet` for one comparison image. Choose `sampling` of `even`, `cuts` or `markers` over an optional inclusive range, or supply exact `frames` alone. Omit the output path for managed storage and direct display of small images.
 
 Use `render_review_clip` to assess movement and sound. Supply zero-based inclusive `in_frame` and `out_frame` values within the timeline and optionally the inspected `expected_revision`. The range must fit within 30 seconds. The result is a managed H.264/AAC MP4 at no more than 1280×720, preserving display aspect ratio without upscaling. This synchronous preview has a 180-second timeout and a 32 MiB output limit, and returns a media path/URI for clients that can display local video. If the output is too large, request a shorter range. It is a temporary review artifact: each successful review for the same project replaces its previous managed clip. Use `start_render` for a persistent delivery.
 
@@ -95,9 +108,11 @@ Use `render_review_clip` to assess movement and sound. Supply zero-based inclusi
 | Intermediate | `prores`, `dnxhd` |
 | Audio | `audio-flac`, `audio-mp3` |
 
+Before starting a job, pass `export` to `validate_project` with the proposed `output_path` and optional preset, range and consumer options. Check `export.ok` separately from `valid` and `ready`. This checks advertised encoders without running the export. Use `detect_hardware_encoders` to test hardware availability.
+
 Request a complete project, a precise frame range, or a named range marker. See the [workflow](workflows.md#recommended-workflow) for export authorization and progress updates. The durable supervisor lets you check progress or cancel after the MCP client restarts. By default, up to two durable renders can be active in the same user's shared job store. When capacity is reached, inspect `list_render_jobs` and wait or cancel a job before retrying; new requests are rejected rather than queued. This limit is separate from concurrent MCP calls.
 
-`start_render` accepts the inspected `expected_revision` and captures the saved project once into a sibling `<project>.render-<job_id>.mlt` file before the worker starts. Melt reads only this immutable snapshot. When `render_status` reaches `completed`, modern MCP clients receive resource links for both the rendered media and that exact editable project; older clients receive both canonical paths and artifact metadata in text.
+`start_render` accepts the inspected `expected_revision` and captures the saved project once into a sibling `<project>.render-<job_id>.mlt` file before the worker starts. Melt reads only this immutable snapshot. FFprobe checks the staged output before publication. Wait for `render_status` to reach a terminal state. With `delivery_complete: true`, current clients receive links to the rendered media and editable project, and older clients receive paths. A historical `completed` job can lose delivery if either artifact changed, disappeared or predates identity tracking. Read `status_note` and `delivery_action`. Verify both paths and use a fresh destination for a new authorized export.
 
 HDR presets use verified 10-bit software encoders; codec and hardware availability still depend on the local build. Preview and final outputs are written transactionally and replace their destination only after the new file completes successfully.
 

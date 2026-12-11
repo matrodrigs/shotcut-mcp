@@ -31,6 +31,14 @@ Media discovery checks canonical file paths before returning or probing them and
 
 Inspection preserves the resource name stored in the XML and returns an unknown existence status for media outside the permitted roots. The server checks project resources before passing an MLT or XML project to Shotcut or Melt. Unreadable project XML stops the operation. Backup directories are checked before use, and a backup becomes available for recovery only after its contents have been flushed.
 
+## Temporary files and delivery
+
+Authorized SRT files are read as UTF-8 up to 2 MiB and embedded in the project. Captions may therefore appear in project snapshots, backups and full inspection responses. Source contact sheets are written to managed preview storage beside a selected source. Clients may receive these images directly. The server never reads an arbitrary user-selected output back for inline display.
+
+FFprobe checks the staged output before promotion. The job records device, file ID, size and modification time for the media and a SHA-256 revision for the editable project. Replacing a file or losing either artifact invalidates verified delivery. The media signature detects ordinary replacements without hashing an entire video on every poll. It cannot establish cryptographic integrity against deliberate in-place changes preserving metadata.
+
+Run `--check-client` only with a trusted launch command. It starts that executable locally and includes a bounded stderr excerpt in its diagnostic. Review the report before sharing it.
+
 ## Administrator hardening
 
 - Set `SHOTCUT_MCP_ALLOWED_ROOTS` to the smallest practical set of project, media, and output roots.

@@ -19,7 +19,24 @@ For a new project, the assistant can choose a descriptive `.mlt` filename in you
 
 Let an MCP edit finish before saving the same project from the Shotcut GUI. After manual adjustments, save in Shotcut and ask the client to inspect the project again before continuing.
 
+## Review an interview with background music
+
+1. Ask for a contact sheet of the original clips. Compare framing, orientation and image quality before choosing the project dimensions.
+2. Identify the narration track in the saved project. Ask to analyze only that track and keep a short margin around speech. Music can hide pauses in the full mix.
+3. Review which tracks will move. Locked tracks stay put. Choose whether to move markers and captions, then listen to the preview around the longest proposed cut.
+4. Apply the reviewed cuts to the inspected revision. If the project changed, inspect again and rebuild the plan. Check a sheet around cuts and play a short excerpt with captions.
+5. Check the export settings without starting a render. Once you request export, the assistant can monitor it and return both verified artifacts.
+
 ## Example prompts
+
+> Compare three samples from each interview clip. Show me a contact sheet and identify the source and timestamp of each suggested opening shot.
+
+> Listen to the Narration track alone. Shorten pauses over two seconds, leave 0.2 seconds at each edge, and keep markers and subtitles in sync. Let me hear the biggest cut before saving.
+
+> Import interview.srt as English captions. Correct the second cue to “Welcome back” and keep its font, timing and placement.
+
+> Check whether the current project can export to trailer.mp4 with the H.264 web preset. Stop after checking the settings.
+
 
 ```text
 Turn the travel clips in this folder into a lively 45-second vertical edit for friends.

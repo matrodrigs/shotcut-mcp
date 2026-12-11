@@ -18,7 +18,23 @@ The shared runner checks types, formatting, dead code, tests, and release contra
 
 Tests should exercise public interfaces and observable outcomes. Name them for the domain seam they cover, and add a failing regression test before each bug fix. Static website checks verify local assets and anchor targets; CSS source snippets do not establish rendered layout behavior.
 
-After changing the tool catalog, update the [tool reference](docs/reference.md#mcp-tools) and run `python -B scripts/check_release.py --sync-tool-contracts` to refresh manifest descriptions and website tool counts. For runtime-version changes, follow the compatibility procedure in AGENTS.md.
+The [real integration command](AGENTS.md#before-finishing) discovers the main workflow, timeline and preview suites. On macOS or Linux use `SHOTCUT_MCP_INTEGRATION=1 python -B -m unittest discover -s tests -p 'test_*integration.py' -v`. The versioned pre-push hook runs the ordinary checks. Its interpreter must have the development dependencies installed.
+
+## Changing a tool
+
+1. Identify a distinct user task. Keep the normal saved-project and creation routes early in `initialize.instructions`. Describe the intended result in the user's language, distinguish proposed choices from inspected footage, and leave ordinary creative decisions within the brief to the model.
+2. Update the handler and input schema in `tools.py`, operation examples and field constraints in `edit_contracts.py`, and output alternatives in `result_schemas.py`. Describe every public parameter, including nested fields, units, defaults, selector provenance, revisions, output paths and authorization. Keep operation names and selectors aligned with `project_document.py`.
+3. Check examples against the published schema and exercise accepted and rejected calls through MCP. Test the four negotiated revisions, pagination, actionable errors and recovery. Show a bounded managed preview for visual requests. Never inline arbitrary caller-selected paths.
+4. Align capability guidance, [README](README.md), [reference](docs/reference.md#mcp-tools), [specification](docs/spec.md), plugin prompts and [changelog](CHANGELOG.md). Keep the full workflow in server guidance and limit the Codex starter prompts to three single lines of up to 128 characters each.
+5. Run `python -B scripts/check_release.py --sync-tool-contracts` to update the manifest and website tool counts. Inspect the generated diff and run the shared checks. Refresh the [installation guide](docs/installation.md) for setup changes and [SECURITY.md](SECURITY.md) for changes to trust boundaries.
+
+## Runtime compatibility
+
+`shotcut_mcp/__init__.py` owns both the project serialization baseline and the separate `TESTED_RUNTIME_STACKS` pairs. Add a pair only with its verified archive SHA-256 in `scripts/compatibility_matrix.py` and successful real integration in the same change. The [Windows workflow](.github/workflows/shotcut-integration.yml) derives its matrix from that list. Unknown pairs receive a warning. Report concrete runtime failures separately and check RNNoise independently as a link and a filter.
+
+## Pull requests
+
+Explain the user-visible symptom, the invariant or workflow affected, the fix and how it was verified. Include relevant runtime versions and any untested platforms. Use focused Conventional Commits such as `fix(render): verify media before promotion`. Never include user projects or private paths in fixtures.
 
 ## Performance measurements
 
@@ -27,6 +43,8 @@ Run `python -B scripts/benchmark_performance.py --clips 1000 --samples 3 --4k` w
 Compare first-call and repeated-call timings on the same machine and runtime. These synthetic workloads repeat a one-second H.264 source without effects; they exclude client transport and AI latency. Keep timing thresholds out of the ordinary suite: regression tests instead check renderer launches, cache invalidation, exact frames, diff output, and file preservation.
 
 ## Releasing
+
+Both client adapters must launch `scripts/shotcut_mcp_server.py`. Preserve the MCPB `python3` default and Windows `python` override. The Codex build suffix is only a local cache invalidator. Pin release tooling by version and checksum. Package allowlisted text in POSIX path order with LF endings, fixed metadata and uncompressed ZIP entries for identical bytes across checkouts. Verify the MCPB before publishing the draft.
 
 1. Update `shotcut_mcp.__version__`, `manifest.json`, `.claude-plugin/plugin.json`, and the base version before `+` in `.codex-plugin/plugin.json` to the same `X.Y.Z` version; keep the Claude marketplace entry aligned. `server.json` continues to describe the latest published artifact.
 2. Close the matching `CHANGELOG.md` section with its release date and commit the changes to `main`.

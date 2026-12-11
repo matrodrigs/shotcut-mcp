@@ -8,6 +8,8 @@ Shotcut MCP is a dependency-free Python MCP server organized around deep public 
 flowchart LR
     Client["MCP client"] --> Server["server.py<br>MCP lifecycle"]
     Server --> Tools["tools.py<br>contracts and routing"]
+    Tools --> Edits["edit_contracts.py<br>operations and examples"]
+    Tools --> Results["result_schemas.py<br>response contracts"]
     Tools --> Project["project.py<br>transactions"]
     Tools --> Platform["platform.py<br>runtime orchestration"]
     Tools --> Render["render.py<br>durable jobs"]
@@ -20,6 +22,7 @@ flowchart LR
     Platform --> Processes["processes.py<br>process supervision"]
     Render --> Jobs["render_jobs.py<br>bounded job state"]
     Render --> Worker["render_worker.py<br>final promotion"]
+    Document --> Captions["subtitles.py<br>SRT cues"]
     Document --> XML["mlt_xml.py<br>shared decoding"]
 ```
 
@@ -27,20 +30,23 @@ The diagram follows runtime calls and worker launches. The import rules are:
 
 ```text
 server -> protocol, tools
-tools -> platform, project, protocol, render, silence
+tools -> edit_contracts, platform, project, protocol, render, result_schemas, silence
 silence -> platform, project, project_document, project_snapshot, storage
 project -> missing_media, platform, project_document, project_snapshot, protocol, render, storage
 missing_media -> platform, project_document, protocol
-project_document -> media, mlt_xml, protocol
-project_snapshot -> project_document, mlt_xml, path_policy
+project_document -> media, mlt_xml, protocol, subtitles
+project_snapshot -> mlt_xml, path_policy, project_document
 render -> platform, project_snapshot, protocol, render_jobs, storage
 render_worker -> platform, render_jobs, storage
 render_jobs -> protocol, storage
-platform -> media, path_policy, processes, protocol, storage
+platform -> media, path_policy, processes, project_snapshot, protocol, storage
 media -> processes, protocol
 path_policy -> mlt_xml
 processes -> path_policy, protocol
 storage -> path_policy, processes
+edit_contracts -> project, protocol
+result_schemas -> edit_contracts, protocol
+subtitles -> protocol
 ```
 
 Runtime modules may also import the shared `errors` module. Standard-library imports and imports guarded by `TYPE_CHECKING` are omitted. Tests verify this graph and reject runtime cycles.
@@ -52,10 +58,13 @@ Imports should continue downward through this graph. `project.py` and `platform.
 | Concern | Owner | Public projection |
 | --- | --- | --- |
 | JSON-RPC lifecycle, concurrency, cancellation, progress | `server.py` | MCP transport |
-| Tool names, schemas, annotations, examples | `tools.py` | `tools/list`, `shotcut_capabilities` |
+| Tool names, input schemas, annotations, dispatch | `tools.py` | `tools/list` |
+| Operation fields, examples and validation | `edit_contracts.py` | `shotcut_capabilities`, edit calls |
+| Success, summary, receipt and error contracts | `result_schemas.py` | Version-gated `outputSchema` |
+| SRT parsing, partial corrections and timing | `subtitles.py` | Subtitle operations in `project_document.py` |
 | Transaction ordering, locks, revision checks | `project.py` | Project workflow functions |
 | Timeline invariants and edit semantics | `project_document.py` | `ProjectDocument` through `project.py` |
-| Item selectors and transaction-local alias semantics | `project_document.py` | Derived operation schemas in `tools.py` |
+| Item selectors and transaction-local alias semantics | `project_document.py` | Derived operation schemas in `edit_contracts.py` |
 | Read-only project shape, scoped inspection, and timing | `project_snapshot.py` | `inspect_project`, render timing |
 | Missing-resource search, scoring, and visualization | `missing_media.py` | `diagnose_missing_media` through `project.py` |
 | Executable and MLT orchestration, bounded source discovery | `platform.py` | Stable platform functions |
@@ -73,6 +82,14 @@ Imports should continue downward through this graph. `project.py` and `platform.
 The operation selector/alias declaration is immutable and shared by edit execution and capability generation. Compatibility values are likewise declared once in the package and checked against the maintained public documentation during release validation.
 
 Storage supplies native OS locks for project transactions and durable render admission. Project transactions hold a persistent `<project>.shotcut-mcp.guard` while acquiring, recovering, using, and releasing the existing JSON/PID lock. This serializes stale-lock recovery without changing the legacy lock contract. Render admission uses a persistent `admission.lock` in the job store. Closing the handle or exiting the process releases the native lock. Never delete or replace these persistent guard files while MCP processes are active: contenders could lock different files, allowing overlapping project writes or renders beyond the configured capacity.
+
+## Consistency boundaries
+
+- The document owns mutable XML and timeline timing. Appends reuse accumulated playlist durations. Other edits invalidate cached state before it can be reused. `timeline_items` excludes the empty-track placeholder from reads and range edits while keeping it in XML.
+- A projection may reuse a path lookup only within a single read. A preview takes its timing and source bytes from the same revision. Project writes and output promotion perform their own checks at publication time.
+- The transaction layer reads authorized SRT files. The subtitle module handles timing and cue text without filesystem access. The document updates only the selected feed and requested style fields.
+- The server reads a managed image at most once per response. To fit the message budget it can drop the image, shorten a read-only result or issue a successful mutation receipt. A shortened plan remains distinct from a committed edit.
+- The render worker owns output verification and publication. Each `render_status` call checks the editable project before comparing the current export with its recorded signature. A replacement during the project check invalidates delivery for that job.
 
 ## Repository layout
 
