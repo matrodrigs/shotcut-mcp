@@ -148,6 +148,12 @@ def clock_to_frames(value: str | None, fps: float) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         pass
+    smpte = re.fullmatch(r"(\d{2,}):([0-5]\d):([0-5]\d):(\d{2,})", value)
+    if smpte:
+        hours, minutes, whole_seconds, frame = map(int, smpte.groups())
+        if fps != int(fps) or frame >= fps:
+            return None
+        return (hours * 3600 + minutes * 60 + whole_seconds) * int(fps) + frame
     match = re.fullmatch(r"(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)", str(value))
     if not match:
         return None

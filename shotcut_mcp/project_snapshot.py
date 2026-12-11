@@ -313,7 +313,7 @@ def build_project_snapshot(
     for track in document.tracks():
         cursor = 0
         items: list[ItemSummary] = []
-        for index, item in enumerate(document.sequence(track.playlist)):
+        for index, item in enumerate(document.timeline_items(track.playlist)):
             duration = document.item_duration(item)
             start = cursor
             cursor += duration

@@ -276,6 +276,7 @@ def _write_validated(
     require_absent: bool = False,
 ) -> SavedProject:
     path = document.path
+    document.validate_structure()
     data = document.to_bytes()
     path.parent.mkdir(parents=True, exist_ok=True)
     with project_lock(path):
@@ -661,6 +662,7 @@ def preview_edit_operations(
     arguments: dict[str, object], review: dict[str, object]
 ) -> dict[str, object]:
     candidate = _build_edit_candidate(arguments)
+    candidate.document.validate_structure()
     _, artifact = _validate_plan(candidate, candidate.document.to_bytes(), review)
     assert artifact is not None
     return artifact

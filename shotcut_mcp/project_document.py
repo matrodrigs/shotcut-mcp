@@ -171,6 +171,11 @@ def _number(value: object, label: str, minimum: float | None = None) -> float:
     return result
 
 
+def _media_path(value: str) -> Path:
+    path = Path(value)
+    return path if path.is_absolute() else path.expanduser().resolve()
+
+
 @dataclass(frozen=True)
 class _AnimationPoint:
     frame: int
@@ -408,6 +413,8 @@ class ProjectDocument:
         self.source = source
         self.revision = project_revision(source)
         self._id_cache: dict[str, ET.Element] | None = None
+        self._fps: float | None = None
+        self._append_durations: dict[ET.Element, int] = {}
         self._item_refs: dict[str, ET.Element] = {}
         self._item_refs_prepared = False
 
@@ -507,24 +514,33 @@ class ProjectDocument:
 
     def invalidate(self) -> None:
         self._id_cache = None
+        self._append_durations.clear()
+
+    def _register_ids(self, root: ET.Element, mapping: dict[str, ET.Element]) -> None:
+        for element in root.iter():
+            element_id = element.get("id")
+            if not element_id:
+                continue
+            if element_id in mapping:
+                raise _unsupported_project_structure(
+                    f"Duplicate XML id: {element_id}",
+                    self.path,
+                    "duplicate_xml_id",
+                    duplicate_id=element_id,
+                )
+            mapping[element_id] = element
 
     def id_map(self) -> dict[str, ET.Element]:
         if self._id_cache is None:
             mapping: dict[str, ET.Element] = {}
-            for element in self.root.iter():
-                element_id = element.get("id")
-                if not element_id:
-                    continue
-                if element_id in mapping:
-                    raise _unsupported_project_structure(
-                        f"Duplicate XML id: {element_id}",
-                        self.path,
-                        "duplicate_xml_id",
-                        duplicate_id=element_id,
-                    )
-                mapping[element_id] = element
+            self._register_ids(self.root, mapping)
             self._id_cache = mapping
         return self._id_cache
+
+    def validate_structure(self) -> None:
+        self.invalidate()
+        self._fps = None
+        self.timeline_duration()
 
     def profile(self) -> ET.Element:
         profile = self.root.find("profile")
@@ -538,6 +554,8 @@ class ProjectDocument:
 
     @property
     def fps(self) -> float:
+        if self._fps is not None:
+            return self._fps
         profile = self.profile()
         num = profile.get("frame_rate_num", "25")
         den = profile.get("frame_rate_den", "1")
@@ -546,6 +564,7 @@ class ProjectDocument:
             if numerator > 0 and denominator > 0:
                 rate = numerator / denominator
                 if rate > 0:
+                    self._fps = rate
                     return rate
         except (ValueError, OverflowError):
             pass
@@ -646,6 +665,7 @@ class ProjectDocument:
             return
         for track in self.tracks():
             for item_index, item in enumerate(self.sequence(track.playlist)):
+                self.item_duration(item)
                 reference = self.item_reference(track, item_index, item)
                 if reference in self._item_refs:
                     raise ToolError(
@@ -832,7 +852,9 @@ class ProjectDocument:
 
     def clone_service(self, original: ET.Element) -> ET.Element:
         clone = copy.deepcopy(original)
-        existing = set(self.id_map())
+        if not clone.get("id") and not len(clone):
+            return clone
+        existing = self.id_map()
         replacements: dict[str, str] = {}
         for element in clone.iter():
             old_id = element.get("id")
@@ -841,12 +863,11 @@ class ProjectDocument:
             prefix = re.sub(r"[^A-Za-z0-9_]+", "_", element.tag) or "service"
             for _ in range(10000):
                 candidate = f"{prefix}_{uuid.uuid4().hex[:12]}"
-                if candidate not in existing:
+                if candidate not in existing and candidate not in replacements.values():
                     break
             else:
                 raise ToolError("Could not clone the service with unique XML ids.")
             replacements[old_id] = candidate
-            existing.add(candidate)
             element.set("id", candidate)
         for element in clone.iter():
             for name, value in list(element.attrib.items()):
@@ -883,8 +904,8 @@ class ProjectDocument:
                 if playlist is not None and playlist.tag == "playlist":
                     with suppress(ValueError):
                         index = min(index, children.index(playlist))
+        self._register_ids(element, self.id_map())
         self.root.insert(index, element)
-        self.invalidate()
 
     def normalize_root_service_order(self) -> None:
         """Place existing timeline services before editable track playlists."""
@@ -916,24 +937,38 @@ class ProjectDocument:
             self.root[:] = children[:anchor_index] + services + remaining
             self.invalidate()
 
+    def _time(self, value: str | None) -> int | None:
+        frame = _clock_to_frames(value, self.fps)
+        if value is not None and frame is None:
+            raise _unsupported_project_structure(
+                f"Cannot determine the frame number for {value!r}.",
+                self.path,
+                "unsupported_timecode",
+            )
+        return frame
+
     def item_duration(self, element: ET.Element) -> int:
         if element.tag == "blank":
-            length = _clock_to_frames(element.get("length"), self.fps)
-            return max(0, length or 0)
-        if element.tag != "entry":
+            duration = self._time(element.get("length"))
+        elif element.tag == "entry":
+            frame_in = self._time(element.get("in")) or 0
+            frame_out = self._time(element.get("out"))
+            if frame_out is None:
+                producer = self.id_map().get(element.get("producer", ""))
+                if producer is not None:
+                    frame_out = self._time(producer.get("out"))
+                    if frame_out is None:
+                        frame_out = (self._time(_property(producer, "length")) or 0) - 1
+            duration = frame_out - frame_in + 1 if frame_out is not None else None
+        else:
             return 0
-        frame_in = _clock_to_frames(element.get("in"), self.fps) or 0
-        frame_out = _clock_to_frames(element.get("out"), self.fps)
-        if frame_out is not None:
-            return max(0, frame_out - frame_in + 1)
-        producer = self.id_map().get(element.get("producer", ""))
-        if producer is None:
-            return 0
-        frame_out = _clock_to_frames(producer.get("out"), self.fps)
-        length = _clock_to_frames(_property(producer, "length"), self.fps)
-        return max(
-            0, (frame_out - frame_in + 1) if frame_out is not None else (length or 0)
-        )
+        if duration is None or duration <= 0:
+            raise _unsupported_project_structure(
+                f"Cannot determine a positive duration for <{element.tag}>.",
+                self.path,
+                "invalid_item_duration",
+            )
+        return duration
 
     def sequence(self, playlist: ET.Element) -> list[ET.Element]:
         return [child for child in playlist if child.tag in SEQUENCE_TAGS]
@@ -950,6 +985,7 @@ class ProjectDocument:
                 playlist.remove(child)
         for offset, child in enumerate(sequence):
             playlist.insert(insertion_index + offset, child)
+        self.invalidate()
 
     def remove_unreferenced_services(self, service_ids: set[str]) -> None:
         removed = False
@@ -974,8 +1010,6 @@ class ProjectDocument:
         result: list[ET.Element] = []
         for item in sequence:
             duration = self.item_duration(item)
-            if duration <= 0:
-                continue
             if item.tag == "blank" and result and result[-1].tag == "blank":
                 result[-1].set("length", str(self.item_duration(result[-1]) + duration))
             else:
@@ -992,6 +1026,14 @@ class ProjectDocument:
             and _property(producer, "shotcut:transition") not in (None, "", "0")
         )
 
+    def _check_splice(self, sequence: list[ET.Element], start: int, stop: int) -> None:
+        if any(self.is_transition(item) for item in sequence[start:stop]):
+            raise ToolError("The range contains a transition; remove it first.")
+        if (start and self.is_transition(sequence[start - 1])) or (
+            stop < len(sequence) and self.is_transition(sequence[stop])
+        ):
+            raise ToolError("Remove the adjacent transition before changing this cut.")
+
     def split_sequence_at(self, sequence: list[ET.Element], frame: int) -> int:
         if frame < 0:
             raise ToolError("The position must be zero or positive.")
@@ -1005,7 +1047,7 @@ class ProjectDocument:
                     raise ToolError("Cannot split inside a transition.")
                 offset = frame - cursor
                 left = item
-                right = copy.deepcopy(item)
+                right = self.clone_service(item)
                 if item.tag == "blank":
                     left.set("length", str(offset))
                     right.set("length", str(duration - offset))
@@ -1026,28 +1068,27 @@ class ProjectDocument:
     def place_item(
         self, playlist: ET.Element, item: ET.Element, position: int | None, mode: object
     ) -> None:
-        sequence = self.sequence(playlist)
-        if (
-            position is None
-            and len(sequence) == 1
-            and sequence[0].tag == "blank"
-            and self.item_duration(sequence[0]) == 1
-        ):
-            # Shotcut represents a new/emptied track with one technical blank frame.
-            # Treat that sentinel as an empty timeline when appending the first item.
-            sequence = []
-        total = sum(self.item_duration(node) for node in sequence)
-        frame = total if position is None else position
         if mode not in {"insert", "overwrite"}:
             raise ToolError("mode must be insert or overwrite.")
+        if position is None and item.tag == "entry":
+            self._append_entry(playlist, item)
+            return
+        sequence = self.timeline_items(playlist)
+        frame = (
+            sum(self.item_duration(node) for node in sequence)
+            if position is None
+            else position
+        )
         start_index = self.split_sequence_at(sequence, frame)
         removed_service_ids: set[str] = set()
         if mode == "insert":
+            self._check_splice(sequence, start_index, start_index)
             sequence.insert(start_index, item)
         else:
             end_index = self.split_sequence_at(
                 sequence, frame + self.item_duration(item)
             )
+            self._check_splice(sequence, start_index, end_index)
             removed_service_ids = {
                 node.get("producer", "")
                 for node in sequence[start_index:end_index]
@@ -1059,17 +1100,57 @@ class ProjectDocument:
             self.remove_unreferenced_services(removed_service_ids)
         self.update_main_duration()
 
+    def _technical_blank(self, sequence: list[ET.Element]) -> bool:
+        return (
+            len(sequence) == 1
+            and sequence[0].tag == "blank"
+            and set(sequence[0].attrib) == {"length"}
+            and len(sequence[0]) == 0
+            and self.item_duration(sequence[0]) == 1
+        )
+
+    def timeline_items(self, playlist: ET.Element) -> list[ET.Element]:
+        # Shotcut represents a new/emptied track with one technical blank frame.
+        sequence = self.sequence(playlist)
+        return [] if self._technical_blank(sequence) else sequence
+
+    def _append_entry(self, playlist: ET.Element, entry: ET.Element) -> None:
+        if not self._append_durations:
+            for track in self.tracks():
+                self._append_durations[track.playlist] = sum(
+                    self.item_duration(item) for item in self.sequence(track.playlist)
+                )
+        duration = self._append_durations[playlist]
+        if duration == 1:
+            sequence = self.sequence(playlist)
+            if self._technical_blank(sequence):
+                playlist.remove(sequence[0])
+                duration = 0
+        index = len(playlist)
+        while index and playlist[index - 1].tag == "filter":
+            index -= 1
+        self._register_ids(entry, self.id_map())
+        playlist.insert(index, entry)
+        self._append_durations[playlist] = duration + self.item_duration(entry)
+        self._set_main_duration(max(self._append_durations.values()))
+
     def timeline_duration(self) -> int:
         return max(
             (
-                sum(self.item_duration(item) for item in self.sequence(track.playlist))
+                sum(
+                    self.item_duration(item)
+                    for item in self.timeline_items(track.playlist)
+                )
                 for track in self.tracks()
             ),
             default=0,
         )
 
     def update_main_duration(self) -> None:
-        duration = self.timeline_duration()
+        self._append_durations.clear()
+        self._set_main_duration(max(1, self.timeline_duration()))
+
+    def _set_main_duration(self, duration: int) -> None:
         main = self.main_tractor()
         main.set("in", "0")
         main.set("out", str(max(0, duration - 1)))
@@ -1229,6 +1310,10 @@ class ProjectDocument:
 
     def remap_track_transitions(self, mapping: Mapping[int, int | None]) -> None:
         main = self.main_tractor()
+        bottom_video = next(
+            (track.xml_index for track in self.tracks() if track.kind == "video"), 0
+        )
+        composites: dict[ET.Element, int] = {}
         for transition in list(main.findall("transition")):
             a = _property(transition, "a_track")
             b = _property(transition, "b_track")
@@ -1236,11 +1321,24 @@ class ProjectDocument:
                 continue
             old_a, old_b = int(a), int(b)
             new_a, new_b = mapping.get(old_a, old_a), mapping.get(old_b, old_b)
+            if (
+                new_b is not None
+                and _property(transition, "shotcut:mcpDefault") == "1"
+                and _property(transition, "mlt_service") == "qtblend"
+            ):
+                new_a = 0 if new_b == bottom_video else bottom_video
+                if (old_a == 0) != (new_a == 0):
+                    _set_property(transition, "disable", 1 if new_a == 0 else 0)
+                composites[transition] = new_b
             if new_a is None or new_b is None:
                 main.remove(transition)
                 continue
             _set_property(transition, "a_track", new_a)
             _set_property(transition, "b_track", new_b)
+        ordered = iter(sorted(composites, key=composites.__getitem__))
+        for index, child in enumerate(main):
+            if child in composites:
+                main[index] = next(ordered)
 
     @edit_operation()
     def add_track(self, operation: dict[str, object]) -> dict[str, object]:
@@ -1403,7 +1501,7 @@ class ProjectDocument:
         raw_path = operation.get("path")
         if not isinstance(raw_path, str):
             raise ToolError("path must be a string.")
-        media_path = Path(os.path.expandvars(raw_path)).expanduser().resolve()
+        media_path = _media_path(raw_path)
         if not media_path.is_file():
             raise ToolError(f"Media not found: {media_path}")
         probe = probe_media_raw(media_path)
@@ -1495,7 +1593,7 @@ class ProjectDocument:
             raise ToolError("The selected clip service cannot be duplicated safely.")
         clone = self.clone_service(original)
         self.insert_root_before_main(clone)
-        duplicate = copy.deepcopy(item)
+        duplicate = self.clone_service(item)
         duplicate.set("producer", clone.get("id", ""))
         raw_position = operation.get("position_frame")
         position = (
@@ -1553,7 +1651,7 @@ class ProjectDocument:
         raw_path = operation.get("path")
         if not isinstance(raw_path, str):
             raise ToolError("path must be a string.")
-        media_path = Path(os.path.expandvars(raw_path)).expanduser().resolve()
+        media_path = _media_path(raw_path)
         if not media_path.is_file():
             raise ToolError(f"Media not found: {media_path}")
         payload = probe_media_raw(media_path)
@@ -1698,6 +1796,7 @@ class ProjectDocument:
         sequence, index, item = self._item(track, operation.get("item_index"))
         if self.is_transition(item):
             raise ToolError("Use remove_transition to remove a transition.")
+        self._check_splice(sequence, index, index + 1)
         duration = self.item_duration(item)
         removed_service_id = item.get("producer", "") if item.tag == "entry" else ""
         ripple = operation.get("ripple", False)
@@ -1714,13 +1813,11 @@ class ProjectDocument:
     @edit_operation(selector_field="item_index")
     def trim_item(self, operation: dict[str, object]) -> dict[str, object]:
         track = self.find_track(operation.get("track"))
-        sequence, index, item = self._item(track, operation.get("item_index"))
-        if item.tag != "entry" or self.is_transition(item):
-            raise ToolError("Only regular clips can be trimmed.")
-        frame_in = _clock_to_frames(item.get("in"), self.fps) or 0
-        frame_out = _clock_to_frames(item.get("out"), self.fps)
-        if frame_out is None:
-            frame_out = frame_in + self.item_duration(item) - 1
+        if _property(track.playlist, "shotcut:lock") == "1":
+            raise ToolError("Unlock the target track before trimming its clips.")
+        sequence, index, item, frame_in, frame_out = self._regular_clip(
+            track, operation.get("item_index")
+        )
         ripple_scope = operation.get("ripple_scope", "track")
         if ripple_scope not in {"track", "all_unlocked"}:
             raise ToolError("ripple_scope must be track or all_unlocked.")
@@ -1738,30 +1835,30 @@ class ProjectDocument:
                 raise ToolError("ripple_scope requires an edge+delta trim.")
             new_in = _int(operation.get("in_frame", frame_in), "in_frame", 0)
             new_out = _int(operation.get("out_frame", frame_out), "out_frame", 0)
-        if new_out < new_in:
-            raise ToolError("out_frame must be greater than or equal to in_frame.")
-        producer = self.id_map().get(item.get("producer", ""))
-        producer_out = (
-            _clock_to_frames(producer.get("out"), self.fps)
-            if producer is not None
-            else None
-        )
-        if producer_out is not None and new_out > producer_out:
-            raise ToolError(f"out_frame exceeds the end of the media ({producer_out}).")
-        if new_in < 0:
-            raise ToolError("in_frame cannot be negative.")
+        self._check_source_range(item, new_in, new_out)
+        if new_in != frame_in:
+            self._check_splice(sequence, index, index)
+        if new_out != frame_out:
+            self._check_splice(sequence, index + 1, index + 1)
         old_duration = frame_out - frame_in + 1
         new_duration = new_out - new_in + 1
         duration_change = new_duration - old_duration
         timeline_start = sum(self.item_duration(node) for node in sequence[:index])
-        ripple = True
-        if edge is not None:
-            ripple = _boolean(operation.get("ripple", True), "ripple")
-            if not ripple:
-                if ripple_scope != "track":
-                    raise ToolError("ripple_scope=all_unlocked requires ripple=true.")
-                side = "before" if edge == "start" else "after"
-                self._compensate_trim_blank(sequence, index, side, -duration_change)
+        ripple = _boolean(operation.get("ripple", True), "ripple")
+        ripple_markers = _boolean(
+            operation.get("ripple_markers", False), "ripple_markers"
+        )
+        if not ripple:
+            if ripple_scope != "track" or ripple_markers:
+                raise ToolError("Ripple scope and marker shifting require ripple=true.")
+            if new_out != frame_out:
+                self._compensate_trim_blank(
+                    sequence, index, "after", frame_out - new_out
+                )
+            if new_in != frame_in:
+                self._compensate_trim_blank(
+                    sequence, index, "before", new_in - frame_in
+                )
         item.set("in", str(new_in))
         item.set("out", str(new_out))
         self.replace_sequence(track.playlist, self.consolidate_blanks(sequence))
@@ -1775,14 +1872,12 @@ class ProjectDocument:
             ripple_track_count = self._ripple_unlocked_tracks(
                 track, ripple_position, duration_change
             )
-        ripple_markers = operation.get("ripple_markers", False)
-        if not isinstance(ripple_markers, bool):
-            raise ToolError("ripple_markers must be a boolean.")
-        if edge is not None and ripple and ripple_markers:
-            boundary = timeline_start
-            if edge == "end":
-                boundary += old_duration
-            self._shift_markers(boundary, duration_change)
+        if ripple_markers:
+            end_delta = new_out - frame_out
+            self._shift_markers(
+                timeline_start + old_duration + min(0, end_delta), end_delta
+            )
+            self._shift_markers(timeline_start, frame_in - new_in)
         ripple_tracks = operation.get("ripple_tracks")
         if ripple_tracks not in (None, [], False):
             raise ToolError(
@@ -1807,12 +1902,9 @@ class ProjectDocument:
         blank_change: int,
     ) -> None:
         adjacent_index = item_index - 1 if side == "before" else item_index + 1
-        if adjacent_index >= 0 and adjacent_index < len(sequence):
-            adjacent = sequence[adjacent_index]
-            if self.is_transition(adjacent):
-                raise ToolError("Non-ripple trim cannot touch a transition.")
-        else:
-            adjacent = None
+        adjacent = (
+            sequence[adjacent_index] if 0 <= adjacent_index < len(sequence) else None
+        )
         if blank_change > 0:
             if adjacent is not None and adjacent.tag == "blank":
                 adjacent.set("length", str(self.item_duration(adjacent) + blank_change))
@@ -1840,37 +1932,46 @@ class ProjectDocument:
     def _ripple_unlocked_tracks(
         self, target: TrackRef, position: int, delta: int
     ) -> int:
-        prepared: list[tuple[ET.Element, list[ET.Element]]] = []
+        tracks = [
+            track
+            for track in self.tracks()
+            if track.id != target.id
+            and _property(track.playlist, "shotcut:lock") != "1"
+        ]
+        count, _ = self._change_track_ranges(tracks, position, delta, ripple=True)
+        return count
+
+    def _change_track_ranges(
+        self, tracks: list[TrackRef], position: int, delta: int, *, ripple: bool
+    ) -> tuple[int, int]:
+        count = longest = 0
         removed_service_ids: set[str] = set()
-        for track in self.tracks():
-            if (
-                track.id == target.id
-                or _property(track.playlist, "shotcut:lock") == "1"
-            ):
-                continue
-            sequence = self.sequence(track.playlist)
+        for track in tracks:
+            sequence = self.timeline_items(track.playlist)
             total = sum(self.item_duration(item) for item in sequence)
             if position >= total:
                 continue
             start = self.split_sequence_at(sequence, position)
             if delta > 0:
+                self._check_splice(sequence, start, start)
                 sequence.insert(start, ET.Element("blank", {"length": str(delta)}))
             else:
-                end = self.split_sequence_at(sequence, position - delta)
-                removed = sequence[start:end]
-                if any(self.is_transition(item) for item in removed):
-                    raise ToolError(
-                        f"Ripple range on track {track.name} contains a transition."
-                    )
+                duration = min(-delta, total - position)
+                end = self.split_sequence_at(sequence, position + duration)
+                self._check_splice(sequence, start, end)
                 removed_service_ids.update(
-                    item.get("producer", "") for item in removed if item.tag == "entry"
+                    item.get("producer", "")
+                    for item in sequence[start:end]
+                    if item.tag == "entry"
                 )
-                sequence[start:end] = []
-            prepared.append((track.playlist, self.consolidate_blanks(sequence)))
-        for playlist, sequence in prepared:
-            self.replace_sequence(playlist, sequence)
+                sequence[start:end] = (
+                    [] if ripple else [ET.Element("blank", {"length": str(duration)})]
+                )
+                longest = max(longest, duration)
+            self.replace_sequence(track.playlist, self.consolidate_blanks(sequence))
+            count += 1
         self.remove_unreferenced_services(removed_service_ids)
-        return len(prepared)
+        return count, longest
 
     def _shift_markers(self, boundary: int, delta: int) -> None:
         if delta == 0:
@@ -1879,12 +1980,16 @@ class ProjectDocument:
         if container is None:
             return
         for marker in container.findall("properties"):
+            start = self._time(_property(marker, "start"))
             for prop in marker.findall("property"):
                 if prop.get("name") not in {"start", "end"} or not prop.text:
                     continue
-                frame = _clock_to_frames(prop.text, self.fps)
-                if frame is not None and frame >= boundary:
-                    prop.text = str(max(0, frame + delta))
+                frame = self._time(prop.text)
+                if frame is None or frame < boundary:
+                    continue
+                if prop.get("name") == "end" and frame == boundary and start != frame:
+                    continue
+                prop.text = str(max(boundary, frame + delta))
 
     def _regular_clip(
         self, track: TrackRef, item_index: object
@@ -1917,9 +2022,10 @@ class ProjectDocument:
     @edit_operation(selector_field="item_index")
     def slip_item(self, operation: dict[str, object]) -> dict[str, object]:
         track = self.find_track(operation.get("track"))
-        _, _, item, frame_in, frame_out = self._regular_clip(
+        sequence, index, item, frame_in, frame_out = self._regular_clip(
             track, operation.get("item_index")
         )
+        self._check_splice(sequence, index, index + 1)
         delta = _int(operation.get("delta"), "delta")
         if delta == 0:
             raise ToolError("delta must not be zero.")
@@ -1997,6 +2103,7 @@ class ProjectDocument:
         sequence, index, item = self._item(track, operation.get("item_index"))
         if item.tag != "entry" or self.is_transition(item):
             raise ToolError("Only regular clips can be split.")
+        self._check_splice(sequence, index + 1, index + 1)
         offset = _int(operation.get("offset_frame"), "offset_frame", 1)
         duration = self.item_duration(item)
         if offset >= duration:
@@ -2005,7 +2112,7 @@ class ProjectDocument:
             )
         frame_in = _clock_to_frames(item.get("in"), self.fps) or 0
         left = item
-        right = copy.deepcopy(item)
+        right = self.clone_service(item)
         left.set("out", str(frame_in + offset - 1))
         right.set("in", str(frame_in + offset))
         original = self.id_map().get(item.get("producer", ""))
@@ -2474,27 +2581,31 @@ class ProjectDocument:
         if not any(name in operation for name in mutable):
             raise ToolError("update_marker requires at least one field to change.")
         _, marker = self._marker(marker_id)
-        current_start = _clock_to_frames(_property(marker, "start"), self.fps) or 0
-        current_end = _clock_to_frames(_property(marker, "end"), self.fps)
-        if current_end is None:
-            current_end = current_start
-        start = _int(operation.get("start_frame", current_start), "start_frame", 0)
-        end_value = operation.get("end_frame", current_end)
-        if (
-            current_start == current_end
-            and "start_frame" in operation
-            and "end_frame" not in operation
-        ):
-            end_value = start
-        end = _int(end_value, "end_frame", 0)
-        if end < start:
-            raise ToolError("end_frame must be greater than or equal to start_frame.")
+        raw_start = _property(marker, "start")
+        raw_end = _property(marker, "end")
+        retime = "start_frame" in operation or "end_frame" in operation
+        start = (
+            self._time(raw_start) if retime else _clock_to_frames(raw_start, self.fps)
+        )
+        end = self._time(raw_end) if retime else _clock_to_frames(raw_end, self.fps)
         before = {
             "text": _property(marker, "text"),
-            "start_frame": current_start,
-            "end_frame": current_end,
+            "start_frame": start,
+            "end_frame": end,
             "color": _property(marker, "color"),
         }
+        if retime:
+            point = end is None or end == start
+            start = _int(operation.get("start_frame", start or 0), "start_frame", 0)
+            end = _int(
+                operation.get("end_frame", start if point else end), "end_frame", 0
+            )
+            if end < start:
+                raise ToolError(
+                    "end_frame must be greater than or equal to start_frame."
+                )
+            _set_property(marker, "start", _frames_to_clock(start, self.fps))
+            _set_property(marker, "end", _frames_to_clock(end, self.fps))
         if "text" in operation:
             text = operation["text"]
             if not isinstance(text, str):
@@ -2507,8 +2618,6 @@ class ProjectDocument:
             ):
                 raise ToolError("color must use #RRGGBB.")
             _set_property(marker, "color", color.upper())
-        _set_property(marker, "start", _frames_to_clock(start, self.fps))
-        _set_property(marker, "end", _frames_to_clock(end, self.fps))
         return {
             "marker_id": marker_id,
             "updated": True,
@@ -2867,12 +2976,57 @@ class ProjectDocument:
             "interpolation": interpolation,
         }
 
+    @staticmethod
+    def _mapped_source_interval(
+        source_in: int, source_out: int, start: float, end: float, *, forward: bool
+    ) -> tuple[int, int]:
+        first = math.floor(start + 1e-9)
+        stop = math.ceil(end - 1e-9)
+        if forward:
+            return source_in + first, min(source_out, source_in + stop - 1)
+        return max(source_in, source_out + 1 - stop), source_out - first
+
+    def _timewarp_source_range(
+        self, service: ET.Element, frame_in: int, frame_out: int
+    ) -> tuple[int, int, int]:
+        try:
+            source_in, source_out, length = (
+                int(_property(service, f"shotcut:mcpOriginal{name}") or "")
+                for name in ("In", "Out", "Length")
+            )
+            speed = float(_property(service, "warp_speed") or "")
+            if not (
+                0 <= source_in <= source_out < length and 0.05 <= abs(speed) <= 100
+            ):
+                raise ValueError
+            origin = source_in if speed > 0 else length - 1 - source_out
+            mapped_in = math.floor(origin / abs(speed))
+            mapped_stop = mapped_in + math.ceil(
+                (source_out - source_in + 1) / abs(speed)
+            )
+            if not mapped_in <= frame_in <= frame_out < mapped_stop:
+                raise ValueError
+        except (ValueError, OverflowError) as exc:
+            raise ToolError(
+                "Cannot determine the original source interval for this timewarp. "
+                "Restore or reinsert the original clip before changing its speed."
+            ) from exc
+        first, last = self._mapped_source_interval(
+            source_in,
+            source_out,
+            (frame_in - mapped_in) * abs(speed),
+            (frame_out - mapped_in + 1) * abs(speed),
+            forward=speed > 0,
+        )
+        return first, last, length
+
     @edit_operation(selector_field="item_index")
     def set_clip_speed(self, operation: dict[str, object]) -> dict[str, object]:
         track = self.find_track(operation.get("track"))
-        _, _, entry, frame_in, frame_out = self._regular_clip(
+        sequence, index, entry, frame_in, frame_out = self._regular_clip(
             track, operation.get("item_index")
         )
+        self._check_splice(sequence, index, index + 1)
         speed = _number(operation.get("speed"), "speed")
         if speed == 0 or not 0.05 <= abs(speed) <= 100:
             raise ToolError("speed must be between -100 and 100 and not cross zero.")
@@ -2889,23 +3043,28 @@ class ProjectDocument:
             raise ToolError(
                 "Constant speed is supported only for ordinary media clips."
             )
-        original_resource = _property(service, "shotcut:mcpOriginalResource")
-        if not original_resource:
-            original_resource = _property(service, "warp_resource")
+        original_resource = _property(service, "warp_resource")
         if not original_resource:
             resource = _property(service, "resource") or ""
             match = re.match(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+):(.+)$", resource)
             original_resource = match.group(1) if match else resource
         if not original_resource:
             raise ToolError("The clip does not expose a timewarp-compatible resource.")
-        original_in = int(_property(service, "shotcut:mcpOriginalIn") or frame_in)
-        original_out = int(_property(service, "shotcut:mcpOriginalOut") or frame_out)
-        source_out = _clock_to_frames(service.get("out"), self.fps)
-        original_length = int(
-            _property(service, "shotcut:mcpOriginalLength")
-            or ((source_out + 1) if source_out is not None else original_out + 1)
-        )
-        if current_service != "timewarp":
+        if current_service == "timewarp":
+            original_in, original_out, original_length = self._timewarp_source_range(
+                service, frame_in, frame_out
+            )
+        else:
+            original_in, original_out = frame_in, frame_out
+            length = self._time(_property(service, "length"))
+            if length is None:
+                source_out = self._time(service.get("out"))
+                if source_out is None:
+                    raise ToolError("The clip has no trustworthy source length.")
+                length = source_out + 1
+            original_length = length
+            if not 0 <= original_in <= original_out < original_length:
+                raise ToolError("The clip exceeds its source length.")
             _set_property(
                 service,
                 "shotcut:mcpOriginalService",
@@ -2915,14 +3074,15 @@ class ProjectDocument:
         _set_property(service, "shotcut:mcpOriginalIn", original_in)
         _set_property(service, "shotcut:mcpOriginalOut", original_out)
         _set_property(service, "shotcut:mcpOriginalLength", original_length)
-        speed_text = f"{speed:g}"
+        speed_text = f"{speed:.17g}"
         _set_property(service, "resource", f"{speed_text}:{original_resource}")
         _set_property(service, "warp_resource", original_resource)
         _set_property(service, "warp_speed", speed_text)
         _set_property(service, "warp_pitch", 1 if pitch else 0)
         _set_property(service, "mlt_service", "timewarp")
         warped_length = max(1, math.ceil(original_length / abs(speed)))
-        warped_in = max(0, math.floor(original_in / abs(speed)))
+        origin = original_in if speed > 0 else original_length - 1 - original_out
+        warped_in = math.floor(origin / abs(speed))
         duration = max(1, math.ceil((original_out - original_in + 1) / abs(speed)))
         warped_out = warped_in + duration - 1
         service.set("in", "0")
@@ -3033,20 +3193,17 @@ class ProjectDocument:
             ) from exc
         start = self._speed_map_distance(frame_in - mapped_in, previous)
         end = self._speed_map_distance(frame_out - mapped_in + 1, previous)
-        if previous[0][1] > 0:
-            selected_in = source_in + math.floor(start + 1e-9)
-            selected_out = source_in + math.ceil(end - 1e-9) - 1
-        else:
-            selected_in = source_out + 1 - math.ceil(end - 1e-9)
-            selected_out = source_out - math.floor(start + 1e-9)
-        return max(source_in, selected_in), min(source_out, selected_out)
+        return self._mapped_source_interval(
+            source_in, source_out, start, end, forward=previous[0][1] > 0
+        )
 
     @edit_operation(selector_field="item_index")
     def set_clip_speed_map(self, operation: dict[str, object]) -> dict[str, object]:
         track = self.find_track(operation.get("track"))
-        _, _, entry, frame_in, frame_out = self._regular_clip(
+        sequence, index, entry, frame_in, frame_out = self._regular_clip(
             track, operation.get("item_index")
         )
+        self._check_splice(sequence, index, index + 1)
         raw_keyframes = operation.get("keyframes")
         if not is_array(raw_keyframes) or not 2 <= len(raw_keyframes) <= 64:
             raise ToolError("keyframes must contain between 2 and 64 points.")
@@ -3170,7 +3327,7 @@ class ProjectDocument:
         new = operation.get("to")
         if not isinstance(old, str) or not isinstance(new, str):
             raise ToolError("from and to must be strings.")
-        new_path = Path(os.path.expandvars(new)).expanduser().resolve()
+        new_path = _media_path(new)
         if not new_path.exists():
             raise ToolError(f"New resource not found: {new_path}")
         match_basename = _boolean(
@@ -3211,6 +3368,14 @@ class ProjectDocument:
         owners: dict[int, ET.Element] = {}
         for reference in matches:
             reference.replace_path(normalized)
+            if (
+                reference.name == "warp_resource"
+                and _property(reference.owner, "shotcut:mcpOriginalResource")
+                is not None
+            ):
+                _set_property(
+                    reference.owner, "shotcut:mcpOriginalResource", normalized
+                )
             owners[id(reference.owner)] = reference.owner
         for owner in owners.values():
             _set_property(owner, "shotcut:hash", digest)
@@ -3250,19 +3415,19 @@ class ProjectDocument:
                 for marker in markers.findall("properties"):
                     for prop in marker.findall("property"):
                         if prop.get("name") in {"start", "end"} and prop.text:
-                            frames = _clock_to_frames(prop.text, old_fps)
+                            frames = self._time(prop.text)
                             if frames is not None:
                                 prop.text = str(frames)
             for element in self.root.iter():
                 for attribute in ("in", "out", "length"):
                     value = element.get(attribute)
                     if value is not None and not value.isdigit():
-                        frames = _clock_to_frames(value, old_fps)
+                        frames = self._time(value)
                         if frames is not None:
                             element.set(attribute, str(frames))
                 for prop in element.findall("property"):
                     if prop.get("name") == "length" and prop.text:
-                        frames = _clock_to_frames(prop.text, old_fps)
+                        frames = self._time(prop.text)
                         if frames is not None:
                             prop.text = str(frames)
         for key in (
@@ -3270,7 +3435,6 @@ class ProjectDocument:
             "height",
             "frame_rate_num",
             "frame_rate_den",
-            "progressive",
             "sample_aspect_num",
             "sample_aspect_den",
             "display_aspect_num",
@@ -3278,20 +3442,45 @@ class ProjectDocument:
             "colorspace",
         ):
             if key in operation:
-                minimum = (
-                    1
-                    if key
-                    in {
-                        "width",
-                        "height",
-                        "frame_rate_num",
-                        "frame_rate_den",
-                        "sample_aspect_den",
-                        "display_aspect_den",
-                    }
-                    else 0
-                )
+                minimum = 0 if key == "colorspace" else 1
                 profile.set(key, str(_int(operation[key], key, minimum)))
+        if "progressive" in operation:
+            progressive = _boolean(operation["progressive"], "progressive")
+            profile.set("progressive", "1" if progressive else "0")
+        self._fps = None
+        self._append_durations.clear()
+        geometry = {"width", "height", "sample_aspect_num", "sample_aspect_den"}
+        if geometry.intersection(operation) and not {
+            "display_aspect_num",
+            "display_aspect_den",
+        }.intersection(operation):
+            try:
+                width = int(profile.get("width", "0"))
+                height = int(profile.get("height", "0"))
+                sar_num = int(profile.get("sample_aspect_num", "1"))
+                sar_den = int(profile.get("sample_aspect_den", "1"))
+                if min(width, height, sar_num, sar_den) <= 0:
+                    raise ValueError
+            except ValueError as exc:
+                raise ToolError(
+                    "Specify positive profile dimensions and sample aspect ratio."
+                ) from exc
+            numerator = width * sar_num
+            denominator = height * sar_den
+            divisor = math.gcd(numerator, denominator)
+            profile.set("display_aspect_num", str(numerator // divisor))
+            profile.set("display_aspect_den", str(denominator // divisor))
+        if (
+            {"width", "height", "frame_rate_num", "frame_rate_den"}.intersection(
+                operation
+            )
+            and profile.get("width")
+            and profile.get("height")
+        ):
+            profile.set(
+                "description",
+                f"{profile.get('width')}x{profile.get('height')} {self.fps:.3f} fps",
+            )
         return {"profile_updated": True, "fps": self.fps}
 
     def apply_operation(self, operation: dict[str, object]) -> dict[str, object]:
