@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.0.0 (2026-12-11)
+
+### Migration
+
+If you use Shotcut MCP through an AI assistant, update Shotcut MCP and reconnect your client. Your saved projects and backups need no conversion. The [migration guide](https://github.com/matrodrigs/shotcut-mcp/blob/v2.0.0/docs/migration-v2.md) covers each installation method and the following changes for custom integrations.
+
+- Correct conflicting or ignored edit fields before retrying. The server now rejects ambiguous clip times, conflicting selectors, mismatched generator and color settings, and updates without changes. Use `shotcut_capabilities` with the operation name for an example and the accepted fields.
+- Choose explicit contact sheet frames or sampling controls. Omit `sample_count`, `sampling`, `in_frame` and `out_frame` when sending `frames`.
+- Parse legacy text results as JSON. Whitespace has changed. Keep using `structuredContent` on clients that support it.
+
+### Added
+
+- Request `detail="summary"` from `create_project` or `edit_project` for a saved revision, validation and operation results without the project snapshot. Edits retain item bindings. Full detail remains the default.
+- Poll `render_status` with `detail="summary"` for progress, ETA, recovery and verified delivery links without logs or internal job data.
+
+### Changed
+
+- Reduce repeated instructions and catalog descriptions. Distinguish proposed timeline changes, saved edits, project readiness and export checks in the text clients display.
+- Provide recovery guidance for JSON-RPC errors and cancellations. Preserve conflict revisions and the recommended action when large error details must be shortened. Keep unexpected exception messages private.
+- Describe older render jobs accurately and require both verified artifacts for completed delivery.
+
 ## 1.8.0 (2026-12-11)
 
 ### Added

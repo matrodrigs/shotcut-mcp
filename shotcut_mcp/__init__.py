@@ -1,6 +1,6 @@
 """Shotcut MCP package."""
 
-__version__ = "1.8.0"
+__version__ = "2.0.0"
 
 # Project serialization evolves independently from tested runtime combinations.
 SHOTCUT_VERSION = "26.8.1"
