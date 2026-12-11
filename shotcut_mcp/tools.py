@@ -134,81 +134,33 @@ def capabilities(arguments: dict[str, object]) -> dict[str, object]:
         ),
         "render_presets": RENDER_PRESETS,
         "feature_guidance": {
-            "source_folders": "Use discover_media for source folders and follow next_cursor. Compare actual images with render_source_contact_sheet before choosing footage. Candidate kinds come from extensions; use display_width and display_height from representative files for the project profile and ground creative choices in inspected media and previews.",
-            "inspection": "Use inspect_project with track/frame filters, detail=summary for smaller results, and pagination.next_offset with expected_revision to continue without mixing project revisions. Collection pages are independent; markers/resources remain project-wide.",
-            "committed_receipts": "result_truncated=true on create/edit/restore is a successful commit with omitted details. Do not repeat it; inspect_project can retrieve the saved revision in pages.",
-            "silence_cuts": "Use plan_silence_cuts to preview timeline pause removal, optionally isolating analysis_track and shifting markers or captions. Then pass the reviewed operations and expected_revision to edit_project.",
-            "planned_review": "Use detail=summary on large plans or validations. Check validate_project.export before rendering. Request plan_project_edit.review with frame or inclusive in_frame/out_frame to show the candidate before saving.",
-            "audiovisual_review": "Use render_review_clip for an inclusive range of at most 30 seconds when reviewing motion or sound. Show the returned MP4 resource/path. It is managed temporary review, separate from final export.",
-            "render_capacity": "SHOTCUT_MCP_MAX_ACTIVE_RENDERS limits durable renders across server processes (default 2, administrator range 1..8). On render_capacity_reached, list_render_jobs and wait; do not cancel existing jobs without user authorization.",
-            "compatibility": (
-                "Read shotcut_doctor.status: tested confirms a tested version pair with "
-                "passing runtime checks; untested is a warning, not a version-based block; "
-                "failed requires addressing the reported issues. compatible is true only "
-                "for tested. validated_stack and compatibility.shotcut/mlt retain the "
-                "legacy project baseline; serialization is independent of tested_stacks. "
-                "Continue normal project validation and previews on untested versions."
-            ),
-            "readiness": (
-                "validate_project reports valid when local Melt processes the first "
-                "project frame and ready when resources and required services also pass. "
-                "edit_project already validates its candidate; avoid routine duplicate "
-                "validation unless readiness or dependencies changed."
-            ),
-            "quality_analysis": (
-                "Use analyze_media_quality for objective source measurements before "
-                "proposing cleanup edits; unavailable filters are reported per analyzer."
-            ),
-            "range_delivery": (
-                "start_render accepts either both inclusive in_frame/out_frame values "
-                "or one non-empty range marker_id from inspect_project."
-            ),
-            "chapters": (
-                "export_marker_chapters writes Shotcut chapter text from point markers; "
-                "range markers and color filtering are opt-in."
-            ),
-            "edit_primitives": (
-                "Use duplicate_item, split_item, trim_item, move_item, remove_item, "
-                "set_clip_speed, set_clip_speed_map, replace_item_media, "
-                "set_clip_opacity, animate_clip, and add_filter for timeline edits."
-            ),
-            "stable_item_selectors": (
-                "Prefer item_ref from inspect_project over mutable item indexes. Use "
-                "as on created items for later @alias references in the same batch."
-            ),
-            "creative_animation": (
-                "Use animate_clip for structured pan, zoom, rotation, opacity, and "
-                "volume animation; use add_filter only for native MLT effects without "
-                "a semantic operation."
-            ),
-            "progress": (
-                "Request progress is emitted only when the caller supplies a progress "
-                "token; durable render progress continues through render_status. Poll "
-                "until a terminal state and surface only meaningful status, progress, "
-                "or ETA changes rather than unchanged polls or raw log spam."
-            ),
-            "export_approval": (
-                "Never infer export from completed editing, validation, or visual review. "
-                "Call start_render only after the user explicitly requested export in the "
-                "active task or approved a summary of project, output, preset, range or "
-                "duration, and overwrite behavior. An explicit export request is already "
-                "approval; do not ask twice."
-            ),
-            "render_delivery": (
-                "When render_status reports delivery_complete=true, present both returned artifacts, "
-                "the rendered media and the exact revision-bound editable project. If completed but incomplete, explain status_note and verify both paths."
-            ),
+            "source_folders": "Page discover_media with next_cursor. Compare render_source_contact_sheet samples and probe display dimensions before choosing a profile.",
+            "inspection": "Filter by track or frame. Pass expected_revision with pagination.next_offset. Markers and resources remain project-wide.",
+            "committed_receipts": "Use detail=summary to skip snapshots. A truncated write succeeded. Inspect its saved revision and never repeat it.",
+            "silence_cuts": "Isolate speech with analysis_track. Cuts affect unlocked tracks. Opt in to moving markers or captions.",
+            "planned_review": "Use plan_project_edit.review for an unsaved frame comparison or audiovisual range.",
+            "audiovisual_review": "Show the MP4 from render_review_clip. Each temporary review replaces the previous one.",
+            "render_capacity": "On render_capacity_reached check list_render_jobs and wait. Cancel only on request.",
+            "compatibility": "Check shotcut_doctor.status. Untested is a warning. Address failed checks. Serialization and tested_stacks are independent.",
+            "readiness": "Melt checks the first frame. Readiness also requires resources and services. Check export.ok separately.",
+            "quality_analysis": "Use analyze_media_quality for measurements. Check each analyzer's status.",
+            "range_delivery": "Choose the whole project, both inclusive frames or one non-empty marker_id.",
+            "chapters": "export_marker_chapters uses point markers by default.",
+            "edit_primitives": "Use duplicate_item to copy clips, trim_item for bounds and set_clip_opacity for static opacity.",
+            "stable_item_selectors": "Use item_ref from the inspected revision or as and @alias within one batch.",
+            "creative_animation": "Start with animate_clip. Discover native effects via list_mlt_services and describe_mlt_service.",
+            "progress": "Supply a progressToken for a call. Poll durable jobs via render_status with detail=summary.",
+            "export_approval": "Never infer export from editing. An explicit export request counts as approval. Otherwise confirm project, destination, preset, range and overwrite.",
+            "render_delivery": "Only delivery_complete=true permits sharing the media and exact revision-bound editable project.",
         },
         "workflow": [
-            "run shotcut_doctor after installing or upgrading Shotcut",
-            "use discover_media when sources are supplied as a folder; page with next_cursor",
-            "use probe_media for stream facts and analyze_media_quality for source QC",
-            "inspect_project to obtain revision and revision-scoped item_ref values; follow pagination.next_offset with expected_revision when needed",
-            "optionally list_mlt_services/describe_mlt_service",
-            "edit_project with expected_revision and one batch of operations",
-            "when readiness is unknown or dependencies changed, use validate_project before preview/render; otherwise proceed from a successful edit_project to visual review",
-            "optionally export_marker_chapters from point markers",
-            "after explicit export intent or approval, start_render with expected_revision for a full project, inclusive frame range, or range marker; poll render_status to a terminal state and present both completed artifacts",
+            "Check setup with shotcut_doctor after installation or upgrades.",
+            "For new work, inspect sources before create_project.",
+            "For saved projects, inspect_project and retain the revision.",
+            "Review uncertain changes with plan_project_edit.",
+            "Batch edits in edit_project with expected_revision.",
+            "Show a managed preview and check readiness if dependencies changed.",
+            "For approved exports, start_render and poll render_status to a terminal state.",
         ],
     }
 
@@ -453,7 +405,10 @@ TOOLS: list[ToolDefinition] = [
     {
         "name": "shotcut_status",
         "title": "Check Shotcut status",
-        "description": "Use for a quick readiness check. Locates Shotcut, Melt, FFprobe, and FFmpeg and reports their versions; use shotcut_doctor for compatibility diagnosis.",
+        "description": (
+            "Locate Shotcut, Melt, FFprobe and FFmpeg and report versions. Use shotcut_doctor "
+            "to diagnose setup issues."
+        ),
         "inputSchema": _object_schema({}),
         "annotations": _READ_ONLY_ANNOTATIONS.copy(),
     },
@@ -461,10 +416,8 @@ TOOLS: list[ToolDefinition] = [
         "name": "shotcut_doctor",
         "title": "Check Shotcut compatibility",
         "description": (
-            "Use after installation, upgrade, or a setup failure. Distinguishes tested "
-            "Shotcut/MLT combinations, untested-version warnings, and runtime failures. "
-            "Checks repository startup, RNNoise, FFmpeg quality-analyzer availability, "
-            "and path policy. An untested version alone does not block project operations."
+            "Check startup, Shotcut/MLT compatibility, RNNoise, FFmpeg analyzers and path "
+            "policy. Untested versions trigger warnings. Runtime failures require attention."
         ),
         "inputSchema": _object_schema({}),
         "annotations": _READ_ONLY_ANNOTATIONS.copy(),
@@ -473,9 +426,8 @@ TOOLS: list[ToolDefinition] = [
         "name": "shotcut_capabilities",
         "title": "Get editing capabilities",
         "description": (
-            "Use before an unfamiliar edit. Omit operation for the catalog, presets, "
-            "compatibility, and workflow; pass operation for only its complete schema, "
-            "example, and transaction guarantees enforced by plan and edit."
+            "Pass operation for its schema, example and transaction guarantees. Omit it for "
+            "the catalog, presets, compatibility and workflow."
         ),
         "inputSchema": _object_schema(
             {
@@ -491,7 +443,10 @@ TOOLS: list[ToolDefinition] = [
     {
         "name": "discover_media",
         "title": "Discover media in a folder",
-        "description": "Use when the user supplies a source folder. Lists media candidates by extension in deterministic pages, with optional bounded stream metadata. Respects path policy and skips directory symlinks; use probe_media to inspect individual files and do not infer visual content from filenames.",
+        "description": (
+            "Page through a folder by extension with optional stream metadata. Skips directory "
+            "symlinks. Probe individual sources and review images before judging content."
+        ),
         "inputSchema": _object_schema(
             {
                 "folder_path": {
@@ -618,7 +573,11 @@ TOOLS: list[ToolDefinition] = [
     {
         "name": "inspect_project",
         "title": "Inspect project",
-        "description": "Use first to understand a timeline or before planning, editing, or restoring. Returns SHA-256 revision, stable item_ref selectors, and paginated structural state. Use summary for less detail, track/frame filters to focus, and pagination.next_offset with expected_revision to continue. Use render_contact_sheet for visual review.",
+        "description": (
+            "Read the saved revision and item_ref selectors before planning, editing or "
+            "restoring. Focus by track or frame range. Continue with pagination.next_offset "
+            "and expected_revision."
+        ),
         "inputSchema": _object_schema(
             {
                 "path": PATH,
@@ -668,7 +627,11 @@ TOOLS: list[ToolDefinition] = [
     {
         "name": "plan_silence_cuts",
         "title": "Plan silence cuts with an audiovisual review",
-        "description": "Shorten pauses in the saved timeline mix or one analysis_track. Markers and captions stay fixed unless explicitly shifted. Returns reverse-ordered ripple operations for unlocked tracks plus an audiovisual preview around the longest cut. Review before applying with edit_project. A completely silent range or a cut across a transition is skipped.",
+        "description": (
+            "Preview shorter pauses in the mix or one analysis_track. Review reverse-ordered "
+            "ripple cuts before editing. Skips silent ranges and transition crossings. Markers "
+            "and captions stay fixed unless explicitly shifted."
+        ),
         "inputSchema": _object_schema(
             {
                 "project_path": PATH,
@@ -723,9 +686,9 @@ TOOLS: list[ToolDefinition] = [
         "name": "plan_project_edit",
         "title": "Plan project edit",
         "description": (
-            "Use for a dry run, uncertain edit, or user review before committing. Applies "
-            "operations in memory using stable item_ref selectors when supplied, "
-            "validates with MLT, and summarizes timing changes by track. Full detail includes a snapshot and diff. Request review for a before/after frame or a short audiovisual preview of the proposed edit without saving."
+            "Simulate an edit and validate with MLT. Check timing by track, request full "
+            "detail for the snapshot and diff, or add review for a frame comparison or short "
+            "video. Leaves the project unchanged."
         ),
         "inputSchema": _object_schema(
             {
@@ -786,10 +749,9 @@ TOOLS: list[ToolDefinition] = [
         "name": "create_project",
         "title": "Create multitrack Shotcut project",
         "description": (
-            f"Use to create a new editable Shotcut {SHOTCUT_VERSION} project. If dimensions or frame "
-            "rate were not requested, probe representative source media before choosing "
-            "the profile; do not treat defaults as user intent. Tracks and clips use the "
-            "same shapes as add_track and add_clip."
+            f"Create a Shotcut {SHOTCUT_VERSION} project. For unspecified dimensions or frame "
+            "rate, probe representative source media first. Never treat defaults as user "
+            "intent. Use detail=summary for a receipt."
         ),
         "inputSchema": _object_schema(
             {
@@ -825,11 +787,9 @@ TOOLS: list[ToolDefinition] = [
         "name": "edit_project",
         "title": "Edit project transactionally",
         "description": (
-            "Use only after inspect_project. Applies up to 500 related operations in one "
-            "validated atomic write; prefer item_ref and animate_clip for robust creative "
-            "batches. Pass expected_revision and re-inspect on conflicts instead of force. "
-            "Summarize committed operation results, and after visual edits show a managed "
-            "contact sheet or exact preview."
+            "Commit up to 500 operations atomically after inspection. Pass expected_revision, "
+            "prefer item_ref and re-inspect on conflicts. Use detail=summary for a receipt. "
+            "Preview visual changes before reporting them."
         ),
         "inputSchema": _edit_project_input_schema(),
         "annotations": {
@@ -873,11 +833,9 @@ TOOLS: list[ToolDefinition] = [
         "name": "validate_project",
         "title": "Validate project with MLT",
         "description": (
-            "Use when saved-project readiness is unknown or media/service dependencies "
-            "changed before preview or render; edit_project already validates its "
-            "candidate, so do not repeat this after every successful edit. Checks XML, "
-            "local resources, required installed MLT services, and first-frame Melt "
-            "processing. Include export to check proposed render settings without starting a job."
+            "Check XML, local resources, MLT services and the first frame when readiness is "
+            "uncertain or dependencies change. Include export to check settings without "
+            "starting a job. Edits already validate the candidate."
         ),
         "inputSchema": _object_schema(
             {
@@ -1004,7 +962,10 @@ TOOLS: list[ToolDefinition] = [
     {
         "name": "render_review_clip",
         "title": "Render a short audiovisual review",
-        "description": "Use to review pacing, transitions, motion or sound. Renders at most 30 seconds to a managed H.264/AAC MP4 within 1280x720, preserving aspect ratio. This temporary review is separate from final export and replaces only the previous managed review for this project; surface the playable resource or path to the user.",
+        "description": (
+            "Review motion and sound in a managed MP4 up to 30 seconds and 1280x720. Share the "
+            "playable resource or path. Replaces the previous review for this project."
+        ),
         "inputSchema": _object_schema(
             {
                 "project_path": PATH,
@@ -1121,7 +1082,10 @@ TOOLS: list[ToolDefinition] = [
     {
         "name": "render_contact_sheet",
         "title": "Render a contact sheet",
-        "description": "Use for 'show me the edit', visual review, or a timeline overview. Sample the timeline, cuts or markers, or give exact frames for one image. The default is 12 evenly spaced frames. Omit output_path for managed output.",
+        "description": (
+            "Show one timeline overview. Choose exact frames or sample the timeline, cuts or "
+            "markers. Defaults to 12 evenly spaced frames and a managed image."
+        ),
         "inputSchema": {
             **_object_schema(
                 {
@@ -1213,7 +1177,12 @@ TOOLS: list[ToolDefinition] = [
     {
         "name": "start_render",
         "title": "Start render",
-        "description": "Use only after the user explicitly requests export or approves a preflight summary of project, output, preset, range or duration, and overwrite behavior; never infer export from edit completion, and do not ask twice after an explicit request. Starts one revision-bound durable render and exact editable project snapshot; pass expected_revision when known and monitor job_id with render_status.",
+        "description": (
+            "Export only on explicit request or approval of the project, output, preset, range "
+            "and overwrite behavior. Never infer consent from editing or ask twice. Pass "
+            "expected_revision when known. Poll render_status for the media and exact editable "
+            "project."
+        ),
         "inputSchema": _start_render_input_schema(),
         "annotations": {
             "readOnlyHint": False,
@@ -1261,7 +1230,11 @@ TOOLS: list[ToolDefinition] = [
     {
         "name": "render_status",
         "title": "Get render status",
-        "description": "Poll a known job_id until terminal and report meaningful status, progress or ETA changes. Present both artifacts only when delivery_complete=true. A completed job can lose its original output. Check status_note or use list_render_jobs for an unknown id.",
+        "description": (
+            "Poll a job_id with detail=summary until terminal. Report progress or ETA changes. "
+            "Share both artifacts only when delivery_complete=true. Check status_note for "
+            "missing or replaced files."
+        ),
         "inputSchema": _object_schema(
             {
                 "job_id": {"type": "string"},
@@ -1324,7 +1297,11 @@ TOOLS: list[ToolDefinition] = [
     {
         "name": "restore_project_backup",
         "title": "Restore project backup",
-        "description": "Use after list_project_backups and authorization to restore the selected backup; an explicit request identifying that backup is sufficient. Validates and atomically restores it while backing up the current project; pass the current expected_revision unless force=true was explicitly authorized.",
+        "description": (
+            "Restore an authorized selection from list_project_backups and back up the current "
+            "project. An explicit request identifying the backup suffices. Pass "
+            "expected_revision unless force was explicitly authorized."
+        ),
         "inputSchema": _revision_guarded_input_schema(
             {
                 "project_path": PATH,
@@ -1350,12 +1327,12 @@ TOOLS: list[ToolDefinition] = [
 ]
 
 PARAMETER_DESCRIPTIONS: dict[str, str] = {
-    "path": "Existing authorized local project, media, folder, or backup path.",
-    "project_path": "Existing authorized Shotcut .mlt or .xml project path, except when create_project creates it.",
+    "path": "Authorized local file or folder.",
+    "project_path": "Authorized Shotcut .mlt or .xml path. Must exist outside create_project.",
     "output_path": "Authorized destination path. Omit only for single-frame or contact-sheet previews to use bounded managed output.",
     "operation": "Edit operation whose complete schema and example should be returned.",
-    "expected_revision": "SHA-256 revision returned by inspect_project; the tool schema states whether it is required.",
-    "operations": "One or more related edit operations. Query shotcut_capabilities for unfamiliar operation schemas.",
+    "expected_revision": "SHA-256 of the saved project from inspect_project or the last write.",
+    "operations": "Related edits in order. Query shotcut_capabilities for each unfamiliar operation.",
     "timeout_seconds": "Bounded timeout for local MLT processing.",
     "analyzers": "Quality checks to run; defaults to every analyzer supported by this tool.",
     "start_seconds": "Optional media offset in seconds where analysis begins.",
