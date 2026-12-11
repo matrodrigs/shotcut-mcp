@@ -309,11 +309,20 @@ def start_render_supervisor(
     launcher = (
         Path(__file__).resolve().parents[1] / "scripts/shotcut_mcp_render_worker.py"
     )
+    return start_background_process(
+        [sys.executable, str(launcher), job_id, str(diagnostic_path)]
+    )
+
+
+def start_background_process(
+    command: list[str], *, capture_output: bool = False
+) -> subprocess.Popen[bytes]:
     return subprocess.Popen(
-        [sys.executable, str(launcher), job_id, str(diagnostic_path)],
+        command,
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=subprocess.PIPE if capture_output else subprocess.DEVNULL,
+        stderr=subprocess.STDOUT if capture_output else subprocess.DEVNULL,
+        bufsize=0,
         creationflags=creation_flags(),
         start_new_session=os.name != "nt",
     )

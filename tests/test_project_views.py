@@ -17,6 +17,7 @@ from shotcut_mcp.server import ProtocolSession, handle_request, serve, write_mes
 from shotcut_mcp.silence import plan_silence_cuts
 from shotcut_mcp.storage import managed_preview_path
 from shotcut_mcp.tools import TOOLS
+from tests.preview_fixture import preview_runtime
 
 
 class ProjectViewTests(unittest.TestCase):
@@ -226,6 +227,36 @@ class ProjectViewTests(unittest.TestCase):
         self.assertTrue(result["operations"][0]["ripple_subtitles"])
         self.assertEqual(len(result["affected_tracks"]), 2)
         self.assertEqual(ProjectDocument.load(self.path).revision, original.revision)
+
+    def test_comparison_frame_must_exist_before_and_after_the_edit(self) -> None:
+        revision = self.make_project(count=2)
+        target = managed_preview_path(self.path, "plan.png")
+        target.write_bytes(b"previous comparison")
+        for frame, operation in (
+            (20, dict(op="duplicate_item", track="V1", item_index=0)),
+            (10, dict(op="remove_range", position_frame=0, duration_frames=10)),
+        ):
+            with (
+                self.subTest(frame=frame),
+                preview_runtime(),
+                patch(
+                    "shotcut_mcp.project.validate_project_file",
+                    return_value={"valid": True},
+                ),
+                self.assertRaisesRegex(
+                    ToolError, "comparison frame must exist in both timelines"
+                ),
+            ):
+                plan_project_edit(
+                    {
+                        "project_path": str(self.path),
+                        "expected_revision": revision,
+                        "operations": [operation],
+                        "review": {"frame": frame},
+                    }
+                )
+            self.assertEqual(target.read_bytes(), b"previous comparison")
+            self.assertEqual(ProjectDocument.load(self.path).revision, revision)
 
     def test_planned_review_preserves_previous_artifact_on_failure(self) -> None:
         revision = self.make_project()

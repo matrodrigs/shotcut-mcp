@@ -20,6 +20,7 @@ from shotcut_mcp.platform import render_preview
 from shotcut_mcp.render import cancel_render, render_status, start_render
 from shotcut_mcp.storage import OutputTransaction, RenderInputSnapshot
 from tests.path_assertions import assert_canonical_paths
+from tests.preview_fixture import write_preview_project
 from tests.render_fixture import start_with_python_renderer
 
 
@@ -97,8 +98,8 @@ class PreviewSafetyTests(unittest.TestCase):
     def test_preview_rejects_the_project_as_its_output(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             project_path = Path(directory) / "project.mlt"
-            original = b"<mlt/>\n"
-            project_path.write_bytes(original)
+            write_preview_project(project_path)
+            original = project_path.read_bytes()
 
             def render(command: list[str], **_kwargs: object) -> SimpleNamespace:
                 target = next(
@@ -119,7 +120,7 @@ class PreviewSafetyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             project_path = Path(directory) / "project.mlt"
             output_path = Path(directory) / "preview.png"
-            project_path.write_text("<mlt/>\n", encoding="utf-8")
+            write_preview_project(project_path)
             output_path.write_bytes(b"existing")
 
             def fail_after_partial_output(
@@ -145,7 +146,7 @@ class PreviewSafetyTests(unittest.TestCase):
     def test_managed_preview_uses_one_bounded_server_owned_output(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             project_path = Path(directory) / "project.mlt"
-            project_path.write_text("<mlt/>\n", encoding="utf-8")
+            write_preview_project(project_path)
 
             def render(command: list[str], **_kwargs: object) -> SimpleNamespace:
                 target = next(

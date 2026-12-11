@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict, TypeVar
 
-from .errors import ToolError
+from .errors import ConflictError, ToolError
 from .mlt_xml import (
     clock_to_frames,
     properties,
@@ -195,6 +195,90 @@ class ProjectRenderInput:
     duration_frames: int
     markers: list[MarkerSummary]
     profile: dict[str, str] = field(default_factory=dict)
+    cuts: tuple[int, ...] = ()
+
+    def require_frame(self, frame: int) -> None:
+        if (
+            isinstance(frame, bool)
+            or not isinstance(frame, int)
+            or not 0 <= frame < self.duration_frames
+        ):
+            raise ToolError(
+                f"Frame {frame} is outside the timeline ({self.duration_frames} frames).",
+                code="preview_frame_out_of_range",
+                recommended_action="inspect_project_and_choose_an_existing_frame",
+                recommended_tool="inspect_project",
+                details={"frame": frame, "duration_frames": self.duration_frames},
+            )
+
+    def sample_frames(
+        self,
+        sampling: str,
+        count: int,
+        in_frame: int | None,
+        out_frame: int | None,
+    ) -> list[int]:
+        if (
+            isinstance(count, bool)
+            or not isinstance(count, int)
+            or not 1 <= count <= 64
+        ):
+            raise ToolError("sample_count must be between 1 and 64.")
+        first = 0 if in_frame is None else in_frame
+        last = self.duration_frames - 1 if out_frame is None else out_frame
+        if self.duration_frames <= 0:
+            raise ToolError(
+                "The project has no timeline frames to sample.",
+                code="no_visual_frame",
+                recommended_action="inspect_project_and_add_timeline_content",
+                recommended_tool="inspect_project",
+                details={"reason": "empty_timeline"},
+            )
+        self.require_frame(first)
+        self.require_frame(last)
+        if first > last:
+            raise ToolError("out_frame must be at least in_frame.")
+        if sampling == "even":
+            return [
+                first + offset for offset in _sample_offsets(last - first + 1, count)
+            ]
+        if sampling == "cuts":
+            events = self.cuts
+        elif sampling == "markers":
+            events = tuple(
+                sorted(
+                    {
+                        start
+                        for item in self.markers
+                        if (start := item["start_frame"]) is not None
+                    }
+                )
+            )
+        else:
+            raise ToolError("sampling must be even, cuts, or markers.")
+        selected = [event for event in events if first <= event <= last]
+        if not selected:
+            raise ToolError(
+                f"No {sampling} in the selected timeline range. Try even sampling.",
+                code="no_visual_frame",
+                recommended_action="use_even_sampling_or_choose_another_range",
+                recommended_tool="render_contact_sheet",
+                details={"in_frame": first, "out_frame": last, "sampling": sampling},
+            )
+        anchors = {
+            selected[index]
+            for index in _sample_offsets(
+                len(selected), min(len(selected), (count + 1) // 2)
+            )
+        }
+        before = sorted({frame - 1 for frame in anchors if frame > first} - anchors)
+        return sorted(anchors.union(before[: count - len(anchors)]))
+
+
+def _sample_offsets(length: int, count: int) -> list[int]:
+    if count == 1:
+        return [0]
+    return [round(index * (length - 1) / (count - 1)) for index in range(count)]
 
 
 def _resource_path(document: ProjectDocument, resource: str) -> Path | None:
@@ -257,7 +341,7 @@ class _ItemPage:
         return self.offset <= index < self.offset + self.limit
 
 
-def _project_markers(document: ProjectDocument) -> list[MarkerSummary]:
+def project_markers(document: ProjectDocument) -> list[MarkerSummary]:
     marker_container = document.markers_container()
     markers: list[MarkerSummary] = []
     if marker_container is not None:
@@ -413,7 +497,7 @@ def build_project_snapshot(
             }
             for link in document.root.findall(".//link")
         ],
-        "markers": _project_markers(document),
+        "markers": project_markers(document),
         "subtitles": subtitles,
         "resources": resources,
         "network_resources": [
@@ -539,17 +623,36 @@ def project_requirements(document: ProjectDocument) -> dict[str, list[str]]:
     return {kind: sorted(names) for kind, names in required.items()}
 
 
-def load_project_render_input(path: Path) -> ProjectRenderInput:
+def load_project_render_input(
+    path: Path, *, expected_revision: str | None = None, include_cuts: bool = False
+) -> ProjectRenderInput:
     """Capture exact render bytes and timing without a second live-project read."""
 
     from .project_document import ProjectDocument
 
     document = ProjectDocument.load(path)
+    if expected_revision is not None and expected_revision != document.revision:
+        raise ConflictError(
+            "The project changed before preparing the preview.",
+            expected_revision=expected_revision,
+            current_revision=document.revision,
+        )
+    cuts: set[int] = set()
+    if include_cuts:
+        for track in document.tracks():
+            if track.kind == "audio":
+                continue
+            cursor = 0
+            for item in document.timeline_items(track.playlist):
+                if cursor:
+                    cuts.add(cursor)
+                cursor += document.item_duration(item)
     return ProjectRenderInput(
         source=document.source,
         revision=document.revision,
         fps=document.fps,
         duration_frames=document.timeline_duration(),
-        markers=_project_markers(document),
+        markers=project_markers(document),
         profile=dict(document.profile().attrib),
+        cuts=tuple(sorted(cuts)),
     )

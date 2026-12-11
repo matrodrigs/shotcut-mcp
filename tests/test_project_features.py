@@ -21,6 +21,7 @@ from shotcut_mcp.project import (
     plan_project_edit,
     render_project_contact_sheet,
 )
+from tests.preview_fixture import preview_runtime
 
 
 class ProjectFeatureTests(unittest.TestCase):
@@ -903,10 +904,7 @@ class ProjectFeatureTests(unittest.TestCase):
                 }
             )
             duration = ProjectDocument.load(project_path).snapshot()["duration_frames"]
-            with patch(
-                "shotcut_mcp.project._render_contact_sheet",
-                return_value={"created": True, "path": str(root / "sheet.png")},
-            ) as render:
+            with preview_runtime():
                 result = render_project_contact_sheet(
                     {
                         "project_path": str(project_path),
@@ -916,7 +914,7 @@ class ProjectFeatureTests(unittest.TestCase):
                 )
             self.assertTrue(result["created"])
             self.assertEqual(
-                render.call_args.args[2],
+                [cell["frame"] for cell in result["cells"]],
                 [round(index * (duration - 1) / 3) for index in range(4)],
             )
 
@@ -924,15 +922,17 @@ class ProjectFeatureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, self._media_patch():
             root = Path(directory)
             project_path = root / "managed-contact-sheet.mlt"
-            create_project({"project_path": str(project_path)})
-            with patch(
-                "shotcut_mcp.project._render_contact_sheet",
-                return_value={"created": True, "path": str(root / "managed.png")},
-            ) as render:
-                render_project_contact_sheet(
+            source = root / "source.mp4"
+            source.write_bytes(b"source")
+            create_project(
+                {"project_path": str(project_path), "clips": [{"path": str(source)}]}
+            )
+            with preview_runtime():
+                result = render_project_contact_sheet(
                     {"project_path": str(project_path), "sample_count": 1}
                 )
-            self.assertIsNone(render.call_args.args[1])
+            self.assertTrue(result["managed_output"])
+            self.assertTrue(Path(result["path"]).is_file())
 
     def test_duplicate_replace_filter_order_and_marker_update_are_transactional(
         self,

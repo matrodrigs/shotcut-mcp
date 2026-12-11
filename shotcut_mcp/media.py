@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import threading
 from collections.abc import Mapping
@@ -82,6 +83,14 @@ QUALITY_ANALYZERS = {
     "loudness": ("ebur128", "audio"),
 }
 
+VISUAL_SOURCE_OPTIONS = (
+    "-protocol_whitelist",
+    "file",
+    "-format_whitelist",
+    "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mpeg,mpegts,avi,flv,asf,mxf,ogg,"
+    "gif,apng,png_pipe,jpeg_pipe,bmp_pipe,tiff_pipe,webp_pipe,avif,heif",
+)
+
 
 _StreamIdentity = TypedDict(
     "_StreamIdentity",
@@ -123,8 +132,8 @@ class MediaStreamSummary(_StreamIdentity, _MediaStreamSummaryFields):
     pass
 
 
-MediaSummary = TypedDict(
-    "MediaSummary",
+_MediaSummary = TypedDict(
+    "_MediaSummary",
     {
         "path": str,
         "size_bytes": int,
@@ -134,6 +143,20 @@ MediaSummary = TypedDict(
         "streams": list[MediaStreamSummary],
     },
 )
+
+
+class MediaSummary(_MediaSummary, total=False):
+    warnings: list[str]
+
+
+def is_managed_preview(path: Path) -> bool:
+    parts = path.parts
+    return any(
+        os.path.normcase(name) == "previews"
+        and os.path.normcase(parts[index - 1]) == ".shotcut-mcp"
+        for index, name in enumerate(parts)
+        if index
+    )
 
 
 QualityAnalyzerCapability = TypedDict(
@@ -355,7 +378,9 @@ def _dynamic_range(transfer: object) -> str:
     return "unknown"
 
 
-def probe_media_raw(media_path: Path, *, timeout_seconds: int = 60) -> ProbePayload:
+def probe_media_raw(
+    media_path: Path, *, timeout_seconds: int = 60, visual_source: bool = False
+) -> ProbePayload:
     """Return cached raw FFprobe JSON for a concrete file revision."""
 
     if not media_path.is_file():
@@ -371,8 +396,12 @@ def probe_media_raw(media_path: Path, *, timeout_seconds: int = 60) -> ProbePayl
     )
     key = (
         str(media_path),
+        stat.st_dev,
+        stat.st_ino,
+        stat.st_ctime_ns,
         stat.st_mtime_ns,
         stat.st_size,
+        visual_source,
         *runtime_identity(ffprobe),
     )
     with _PROBE_LOCK:
@@ -388,6 +417,7 @@ def probe_media_raw(media_path: Path, *, timeout_seconds: int = 60) -> ProbePayl
             "-show_streams",
             "-of",
             "json",
+            *(VISUAL_SOURCE_OPTIONS if visual_source else ()),
             str(media_path),
         ],
         timeout=timeout_seconds,
@@ -420,10 +450,39 @@ def probe_media_raw(media_path: Path, *, timeout_seconds: int = 60) -> ProbePayl
             details={"path": str(media_path)},
         )
     with _PROBE_LOCK:
-        if len(_PROBE_CACHE) > 256:
+        if len(_PROBE_CACHE) >= 256:
             _PROBE_CACHE.clear()
         _PROBE_CACHE[key] = payload
     return payload
+
+
+def source_sample_times(
+    media_path: Path, count: int, timeout_seconds: int
+) -> list[float]:
+    payload = probe_media_raw(
+        media_path, timeout_seconds=timeout_seconds, visual_source=True
+    )
+    video = next(
+        (
+            stream
+            for stream in payload.get("streams", [])
+            if stream.get("codec_type") == "video"
+        ),
+        None,
+    )
+    if video is None:
+        raise ToolError("No video stream is available for sampling.")
+    if _as_float(video.get("nb_frames")) == 1:
+        return [0.0]
+    duration = media_duration(payload)
+    if duration is None:
+        if str(payload.get("format", {}).get("format_name", "")).endswith("_pipe"):
+            return [0.0]
+        raise ToolError("The video duration is unknown. Supply time_seconds instead.")
+    video_duration = _as_float(video.get("duration"))
+    if video_duration is not None and video_duration > 0:
+        duration = min(duration, video_duration)
+    return [duration * ((index + 0.5) / count) for index in range(count)]
 
 
 def _display_geometry(
@@ -490,7 +549,7 @@ def summarize_media(media_path: Path, *, timeout_seconds: int = 60) -> MediaSumm
             )
         streams.append(item)
     format_info = payload.get("format", {})
-    return {
+    summary: MediaSummary = {
         "path": str(media_path),
         "size_bytes": media_path.stat().st_size,
         "duration_seconds": media_duration(payload),
@@ -499,6 +558,11 @@ def summarize_media(media_path: Path, *, timeout_seconds: int = 60) -> MediaSumm
         "bit_rate": _as_float(format_info.get("bit_rate")),
         "streams": streams,
     }
+    if is_managed_preview(media_path):
+        summary["warnings"] = [
+            "This managed preview may be replaced on the next review. Use the original media for persistent edits."
+        ]
+    return summary
 
 
 def _quality_number(

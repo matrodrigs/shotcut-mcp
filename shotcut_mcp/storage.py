@@ -459,6 +459,7 @@ def managed_preview_path(project_path: Path, filename: str) -> Path:
     if filename not in {
         "preview.png",
         "contact-sheet.png",
+        "source-sheet.png",
         "review.mp4",
         "plan.png",
         "plan.mp4",

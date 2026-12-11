@@ -586,17 +586,19 @@ def _compare_plan_frame(
         staged_file(candidate.path, candidate.original) as original,
         tempfile.TemporaryDirectory(dir=candidate.path.parent) as folder,
     ):
-        cells = [
-            ("before", Path(folder) / "before.png"),
-            ("after", Path(folder) / "after.png"),
-        ]
-        for source, (_, image) in zip((original, temporary), cells, strict=True):
-            document = ProjectDocument.load(source)
-            if frame >= document.timeline_duration():
-                raise ToolError("The comparison frame must exist in both timelines.")
-            render_preview(source, image, frame, False)
+        before = Path(folder) / "before.png"
+        after = Path(folder) / "after.png"
+        try:
+            render_preview(original, before, frame, False)
+            render_preview(temporary, after, frame, False)
+        except ToolError as exc:
+            if exc.code != "preview_frame_out_of_range":
+                raise
+            raise ToolError(
+                "The comparison frame must exist in both timelines."
+            ) from exc
         render_media_contact_sheet(
-            cells,
+            [("before", before), ("after", after)],
             destination,
             columns=2,
             cell_width=640,
@@ -965,42 +967,27 @@ def diagnose_color_workflow(arguments: dict[str, object]) -> dict[str, object]:
 
 
 def render_project_contact_sheet(arguments: dict[str, object]) -> dict[str, object]:
-    """Choose project frames and delegate atomic contact-sheet rendering."""
+    """Render a single contact sheet from one revision of the saved project."""
 
     project_path = expand_path(arguments.get("project_path", ""))
     raw_frames = arguments.get("frames")
-    if raw_frames is None:
-        sample_count = _int(arguments.get("sample_count", 12), "sample_count", 1)
-        if sample_count > 64:
-            raise ToolError("sample_count must be an integer between 1 and 64.")
-        duration = ProjectDocument.load(project_path).snapshot()["duration_frames"]
-        if duration <= 0:
+    frames = None
+    if raw_frames is not None:
+        if any(field in arguments for field in ("sampling", "in_frame", "out_frame")):
             raise ToolError(
-                "The project has no timeline frames to sample.",
-                code="no_visual_frame",
-                recommended_action="inspect_project_and_add_timeline_content",
-                recommended_tool="inspect_project",
-                details={
-                    "project_path": str(project_path),
-                    "reason": "empty_timeline",
-                },
+                "Explicit frames cannot be combined with timeline sampling."
             )
-        frames = (
-            [0]
-            if sample_count == 1
-            else [
-                round(index * (duration - 1) / (sample_count - 1))
-                for index in range(sample_count)
-            ]
-        )
-    else:
         if not is_array(raw_frames) or not 1 <= len(raw_frames) <= 64:
             raise ToolError("frames must contain between 1 and 64 entries.")
-        frames = []
-        for index, frame in enumerate(raw_frames):
-            if isinstance(frame, bool) or not isinstance(frame, int) or frame < 0:
-                raise ToolError(f"frames[{index}] must be a non-negative integer.")
-            frames.append(frame)
+        frames = [
+            _int(frame, f"frames[{index}]", 0) for index, frame in enumerate(raw_frames)
+        ]
+    revision = arguments.get("expected_revision")
+    if revision is not None and not isinstance(revision, str):
+        raise ToolError("expected_revision must be a SHA-256 string.")
+    sampling = arguments.get("sampling", "even")
+    if not isinstance(sampling, str):
+        raise ToolError("sampling must be even, cuts, or markers.")
     columns = arguments.get("columns", 4)
     cell_width = arguments.get("cell_width", 320)
     overwrite = arguments.get("overwrite", False)
@@ -1020,6 +1007,15 @@ def render_project_contact_sheet(arguments: dict[str, object]) -> dict[str, obje
         columns=columns,
         cell_width=cell_width,
         overwrite=overwrite,
+        expected_revision=revision,
+        sampling=sampling,
+        sample_count=_int(arguments.get("sample_count", 12), "sample_count", 1),
+        in_frame=_int(arguments["in_frame"], "in_frame", 0)
+        if "in_frame" in arguments
+        else None,
+        out_frame=_int(arguments["out_frame"], "out_frame", 0)
+        if "out_frame" in arguments
+        else None,
     )
 
 

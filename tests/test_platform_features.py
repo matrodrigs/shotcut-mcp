@@ -12,6 +12,7 @@ from unittest.mock import patch
 from shotcut_mcp import platform
 from shotcut_mcp.errors import RequestCancelled, ToolError
 from shotcut_mcp.protocol import request_cancellation, request_progress
+from tests.preview_fixture import write_preview_project
 
 
 class PlatformFeatureTests(unittest.TestCase):
@@ -29,7 +30,7 @@ class PlatformFeatureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             project = root / "project.mlt"
-            project.write_text('<mlt><profile width="320" height="240"/></mlt>')
+            write_preview_project(project)
             original = project.read_bytes()
             output = root / "existing.png"
             output.write_bytes(b"existing")
@@ -108,7 +109,7 @@ class PlatformFeatureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             project = root / "project.mlt"
-            project.write_text('<mlt><profile width="320" height="240"/></mlt>')
+            write_preview_project(project)
             first, second, protected = (
                 root / "one.png",
                 root / "two.png",
@@ -152,7 +153,7 @@ class PlatformFeatureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             project = root / "project.mlt"
-            project.write_text('<mlt><profile width="320" height="240"/></mlt>')
+            write_preview_project(project)
             output = root / "existing.png"
             output.write_bytes(b"existing")
             with (

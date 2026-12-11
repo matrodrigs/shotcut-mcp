@@ -8,6 +8,7 @@ handlers and allows tests to replace process functions at the public interface.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 import shutil
@@ -16,19 +17,23 @@ import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypedDict
 
 from . import MLT_VERSION, MLT_VERSION_FAMILY, SHOTCUT_VERSION, TESTED_RUNTIME_STACKS
 from .errors import RequestCancelled, ToolError
 from .media import (
+    VISUAL_SOURCE_OPTIONS,
     QualityAnalyzerCapability,
     analyze_media_quality,
     is_interval_analysis,
+    is_managed_preview,
     media_duration,
     probe_media_raw,
     quality_analyzer_capabilities,
     shotcut_file_hash,
+    source_sample_times,
     summarize_media,
 )
 from .path_policy import (
@@ -36,7 +41,6 @@ from .path_policy import (
     enforce_project_resource_policy,
     expand_path,
     is_network_resource,
-    parsed_project_resources,
     path_policy,
     project_network_resources,
 )
@@ -48,12 +52,14 @@ from .processes import (
     require_executable,
     run_capture,
     runtime_identity,
+    start_background_process,
     start_render_supervisor,
     sys_platform,
     terminate_process,
 )
-from .protocol import cancellation_requested, report_progress
-from .storage import OutputTransaction, managed_preview_path
+from .project_snapshot import ProjectRenderInput, load_project_render_input
+from .protocol import cancellation_requested, is_array, is_object, report_progress
+from .storage import OutputTransaction, managed_preview_path, staged_file
 
 ServiceList = TypedDict(
     "ServiceList", {"kind": str, "count": int, "services": list[str]}
@@ -165,6 +171,7 @@ __all__ = [
     "enforce_project_resource_policy",
     "ensure_melt_ready",
     "expand_path",
+    "is_managed_preview",
     "is_network_resource",
     "list_services",
     "media_duration",
@@ -176,9 +183,12 @@ __all__ = [
     "render_media_contact_sheet",
     "render_preview",
     "render_preview_batch",
+    "render_source_contact_sheet",
     "require_executable",
+    "require_ready_melt",
     "run_capture",
     "shotcut_file_hash",
+    "start_background_process",
     "start_render_supervisor",
     "status",
     "summarize_media",
@@ -257,6 +267,7 @@ def _discover_media_files(
     files: list[tuple[str, Path, os.stat_result]] = []
     scanned = 0
     skipped = 0
+    include_previews = is_managed_preview(root)
     while pending:
         directory, depth = pending.pop()
         try:
@@ -280,6 +291,9 @@ def _discover_media_files(
                         authorized = expand_path(
                             str(candidate), enforce_network_policy=True
                         )
+                        if not include_previews and is_managed_preview(authorized):
+                            skipped += 1
+                            continue
                         if entry.is_dir(follow_symlinks=False):
                             if authorized != candidate:
                                 skipped += 1
@@ -382,6 +396,8 @@ def discover_media(arguments: dict[str, object]) -> dict[str, object]:
             "kind": _MEDIA_EXTENSIONS[Path(relative).suffix.lower()],
             "size_bytes": stat.st_size,
         }
+        if is_managed_preview(path):
+            item["managed_preview"] = True
         if include_metadata:
             try:
                 remaining = int(deadline - time.monotonic())
@@ -508,6 +524,12 @@ def ensure_melt_ready(
         ) from last_timeout
 
 
+def require_ready_melt() -> Path:
+    melt = require_executable(discover_executables().melt, "melt", "SHOTCUT_MELT_PATH")
+    ensure_melt_ready(melt)
+    return melt
+
+
 def version_line(executable: Path | None, args: list[str]) -> str | None:
     if executable is None:
         return None
@@ -608,8 +630,7 @@ def _runtime_status(executables: Executables) -> RuntimeStatus:
 
 def validate_project_file(project_path: Path, timeout: int = 30) -> dict[str, object]:
     enforce_project_resource_policy(project_path)
-    melt = require_executable(discover_executables().melt, "melt", "SHOTCUT_MELT_PATH")
-    ensure_melt_ready(melt)
+    melt = require_ready_melt()
     result = run_capture(
         [
             str(melt),
@@ -643,8 +664,7 @@ def list_services(kind: object) -> ServiceList:
         "link",
     }:
         raise ToolError("kind must be filter, transition, producer, consumer, or link.")
-    melt = require_executable(discover_executables().melt, "melt", "SHOTCUT_MELT_PATH")
-    ensure_melt_ready(melt)
+    melt = require_ready_melt()
     cache_key = (*runtime_identity(melt), kind)
     with _SERVICE_LOCK:
         cached = _SERVICE_CACHE.get(cache_key)
@@ -682,8 +702,7 @@ def describe_service(kind: object, name: object) -> ServiceDescription:
         raise ToolError("kind must be filter, transition, producer, consumer, or link.")
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.:+-]+", name):
         raise ToolError("Invalid MLT service name.")
-    melt = require_executable(discover_executables().melt, "melt", "SHOTCUT_MELT_PATH")
-    ensure_melt_ready(melt)
+    melt = require_ready_melt()
     key = (*runtime_identity(melt), kind, name)
     with _DIAGNOSTIC_LOCK:
         cached = _DESCRIPTION_CACHE.get(key)
@@ -861,14 +880,7 @@ def open_in_shotcut(path: Path, fullscreen: bool = False) -> dict[str, object]:
     )
     command = [str(shotcut), *(["--fullscreen"] if fullscreen else []), str(path)]
     try:
-        process = subprocess.Popen(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=creation_flags(),
-            start_new_session=os.name != "nt",
-        )
+        process = start_background_process(command)
     except OSError as exc:
         raise ToolError(
             f"Could not open Shotcut: {exc}",
@@ -884,8 +896,7 @@ def timeline_silences(
     project_path: Path, first: int, last: int, options: dict[str, object]
 ) -> list[tuple[float, float]]:
     enforce_project_resource_policy(project_path)
-    melt = require_executable(discover_executables().melt, "melt", "SHOTCUT_MELT_PATH")
-    ensure_melt_ready(melt)
+    melt = require_ready_melt()
     with tempfile.TemporaryDirectory(prefix="shotcut-mcp-audio-") as folder:
         audio = Path(folder) / "mix.wav"
         result = run_capture(
@@ -933,18 +944,17 @@ def timeline_silences(
 
 
 def render_preview(
-    project_path: Path, output_path: Path | None, frame: int, overwrite: bool
+    project_path: Path,
+    output_path: Path | None,
+    frame: int,
+    overwrite: bool,
+    *,
+    expected_revision: str | None = None,
 ) -> dict[str, object]:
-    if not project_path.is_file():
-        raise ToolError(
-            f"Project not found: {project_path}",
-            code="project_not_found",
-            recommended_action="check_project_path_and_retry",
-            details={"path": str(project_path)},
-        )
-    enforce_project_resource_policy(project_path)
-    if frame < 0:
-        raise ToolError("frame must be zero or positive.")
+    snapshot = load_project_render_input(
+        project_path, expected_revision=expected_revision
+    )
+    snapshot.require_frame(frame)
     managed_output = output_path is None
     if managed_output:
         output_path = managed_preview_path(project_path, "preview.png")
@@ -953,29 +963,30 @@ def render_preview(
     output = OutputTransaction.prepare(
         output_path, overwrite=overwrite, protected_paths=(project_path,)
     )
-    melt = require_executable(discover_executables().melt, "melt", "SHOTCUT_MELT_PATH")
-    ensure_melt_ready(melt)
     try:
         # Explicit RGBA avoids codec-selected RGB conversion that shifts timeremap
         # colors in Windows builds. Keep the processing and PNG formats aligned.
-        result = run_capture(
-            [
-                str(melt),
-                str(project_path),
-                f"in={frame}",
-                f"out={frame}",
-                "-consumer",
-                f"avformat:{output.temporary}",
-                "f=image2",
-                "vcodec=png",
-                "mlt_image_format=rgba",
-                "pix_fmt=rgba",
-                "real_time=-1",
-                "terminate_on_pause=1",
-                "-silent",
-            ],
-            timeout=120,
-        )
+        with staged_file(project_path, snapshot.source, mode=0o600) as source:
+            enforce_project_resource_policy(source)
+            melt = require_ready_melt()
+            result = run_capture(
+                [
+                    str(melt),
+                    str(source),
+                    f"in={frame}",
+                    f"out={frame}",
+                    "-consumer",
+                    f"avformat:{output.temporary}",
+                    "f=image2",
+                    "vcodec=png",
+                    "mlt_image_format=rgba",
+                    "pix_fmt=rgba",
+                    "real_time=-1",
+                    "terminate_on_pause=1",
+                    "-silent",
+                ],
+                timeout=120,
+            )
         if result.returncode or not output.temporary.is_file():
             detail = "\n".join(
                 part for part in (result.stdout, result.stderr) if part
@@ -988,6 +999,8 @@ def render_preview(
                 recommended_tool="validate_project",
                 details={"project_path": str(project_path), "frame": frame},
             )
+        if cancellation_requested():
+            raise RequestCancelled("Preview publication cancelled by the MCP client.")
         output.commit()
     finally:
         output.cleanup()
@@ -995,21 +1008,19 @@ def render_preview(
         "created": True,
         "path": str(output_path),
         "frame": frame,
+        "revision": snapshot.revision,
         "size_bytes": output_path.stat().st_size,
         "managed_output": managed_output,
     }
 
 
 def _render_preview_frames(
-    project_path: Path, frames: list[int], directory: Path
+    project_path: Path, snapshot: ProjectRenderInput, frames: list[int], directory: Path
 ) -> list[Path]:
     """Select exact source frames through one XML producer and one Melt process."""
     enforce_project_resource_policy(project_path)
-    root, _ = parsed_project_resources(project_path)
     wrapper = ET.Element("mlt", {"producer": "frames"})
-    profile = root.find("profile")
-    if profile is not None:
-        wrapper.append(profile)
+    ET.SubElement(wrapper, "profile", snapshot.profile)
     producer = ET.SubElement(wrapper, "producer", {"id": "source"})
     ET.SubElement(producer, "property", {"name": "mlt_service"}).text = "xml"
     ET.SubElement(producer, "property", {"name": "resource"}).text = str(
@@ -1024,8 +1035,7 @@ def _render_preview_frames(
         )
     selection = directory / "frames.mlt"
     ET.ElementTree(wrapper).write(selection, encoding="utf-8", xml_declaration=True)
-    melt = require_executable(discover_executables().melt, "melt", "SHOTCUT_MELT_PATH")
-    ensure_melt_ready(melt)
+    melt = require_ready_melt()
     result = run_capture(
         [
             str(melt),
@@ -1063,6 +1073,8 @@ def render_preview_batch(
     project_path: Path,
     requests: list[tuple[int, Path]],
     overwrite: bool = False,
+    *,
+    expected_revision: str | None = None,
 ) -> dict[str, object]:
     """Render a bounded deterministic set of project frames."""
 
@@ -1071,14 +1083,16 @@ def render_preview_batch(
     normalized = [os.path.normcase(str(path.resolve())) for _, path in requests]
     if len(set(normalized)) != len(normalized):
         raise ToolError("Every preview batch output path must be unique.")
+    snapshot = load_project_render_input(
+        project_path, expected_revision=expected_revision
+    )
     report_progress(0, len(requests), "Starting preview batch.")
     results: list[dict[str, object]] = [{} for _ in requests]
     pending: list[tuple[int, int, OutputTransaction]] = []
     for index, (frame, output_path) in enumerate(requests):
         results[index] = {"created": False, "path": str(output_path), "frame": frame}
         try:
-            if isinstance(frame, bool) or frame < 0:
-                raise ToolError("frame must be zero or positive.")
+            snapshot.require_frame(frame)
             output = OutputTransaction.prepare(
                 output_path, overwrite=overwrite, protected_paths=(project_path,)
             )
@@ -1089,11 +1103,15 @@ def render_preview_batch(
         if pending:
             with tempfile.TemporaryDirectory(prefix="shotcut-mcp-frames-") as directory:
                 try:
-                    rendered = _render_preview_frames(
-                        project_path,
-                        [frame for _, frame, _ in pending],
-                        Path(directory),
-                    )
+                    with staged_file(
+                        project_path, snapshot.source, mode=0o600
+                    ) as source:
+                        rendered = _render_preview_frames(
+                            source,
+                            snapshot,
+                            [frame for _, frame, _ in pending],
+                            Path(directory),
+                        )
                 except RequestCancelled:
                     raise
                 except (ToolError, OSError) as exc:
@@ -1128,6 +1146,7 @@ def render_preview_batch(
             output.cleanup()
     return {
         "requested": len(requests),
+        "revision": snapshot.revision,
         "created": sum(bool(item.get("created")) for item in results),
         "partial_completion_possible": True,
         "results": results,
@@ -1137,18 +1156,32 @@ def render_preview_batch(
 def render_contact_sheet(
     project_path: Path,
     output_path: Path | None,
-    frames: list[int],
+    frames: list[int] | None,
     *,
     columns: int,
     cell_width: int,
     overwrite: bool,
+    expected_revision: str | None = None,
+    sampling: str = "even",
+    sample_count: int = 12,
+    in_frame: int | None = None,
+    out_frame: int | None = None,
 ) -> dict[str, object]:
     """Render exact frames privately and atomically assemble one contact sheet."""
 
+    snapshot = load_project_render_input(
+        project_path,
+        expected_revision=expected_revision,
+        include_cuts=sampling == "cuts",
+    )
+    if frames is None:
+        frames = snapshot.sample_frames(sampling, sample_count, in_frame, out_frame)
+    elif sampling != "even" or in_frame is not None or out_frame is not None:
+        raise ToolError("Use explicit frames or timeline sampling, not both.")
     if not 1 <= len(frames) <= 64:
         raise ToolError("frames must contain between 1 and 64 entries.")
-    if any(isinstance(frame, bool) or frame < 0 for frame in frames):
-        raise ToolError("Every frame must be a non-negative integer.")
+    for frame in frames:
+        snapshot.require_frame(frame)
     if not 1 <= columns <= 8:
         raise ToolError("columns must be between 1 and 8.")
     if not 64 <= cell_width <= 1920:
@@ -1160,7 +1193,6 @@ def render_contact_sheet(
     assert output_path is not None
     if output_path.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
         raise ToolError("A contact sheet output must be PNG or JPEG.")
-    enforce_project_resource_policy(project_path)
     ffmpeg = require_executable(
         discover_executables().ffmpeg, "ffmpeg", "SHOTCUT_FFMPEG_PATH"
     )
@@ -1173,7 +1205,8 @@ def render_contact_sheet(
     try:
         with tempfile.TemporaryDirectory(prefix="shotcut-mcp-sheet-") as directory:
             temporary_dir = Path(directory)
-            _render_preview_frames(project_path, frames, temporary_dir)
+            with staged_file(project_path, snapshot.source, mode=0o600) as source:
+                _render_preview_frames(source, snapshot, frames, temporary_dir)
             report_progress(
                 len(frames), progress_total, "Contact-sheet frames rendered."
             )
@@ -1185,6 +1218,10 @@ def render_contact_sheet(
                 columns=columns,
                 cell_width=cell_width,
             )
+            if cancellation_requested():
+                raise RequestCancelled(
+                    "Contact sheet publication cancelled by the MCP client."
+                )
             output.commit()
             report_progress(progress_total, progress_total, "Contact sheet assembled.")
     finally:
@@ -1195,6 +1232,7 @@ def render_contact_sheet(
         "size_bytes": output_path.stat().st_size,
         "columns": columns,
         "rows": rows,
+        "revision": snapshot.revision,
         "managed_output": managed_output,
         "cells": [
             {"cell_index": index, "frame": frame} for index, frame in enumerate(frames)
@@ -1210,6 +1248,7 @@ def _assemble_stills(
     frame_count: int,
     columns: int,
     cell_width: int,
+    timeout: int = 180,
 ) -> None:
     rows = (frame_count + columns - 1) // columns
     codec = "png" if output.target.suffix.lower() == ".png" else "mjpeg"
@@ -1236,7 +1275,7 @@ def _assemble_stills(
             codec,
             str(output.temporary),
         ],
-        timeout=180,
+        timeout=timeout,
     )
     if result.returncode or not output.temporary.is_file():
         detail = (result.stderr.strip() or result.stdout.strip())[-2000:]
@@ -1246,6 +1285,150 @@ def _assemble_stills(
             recommended_action="run_compatibility_diagnostics",
             recommended_tool="shotcut_doctor",
         )
+
+
+@dataclass(frozen=True)
+class _MediaFrame:
+    path: Path
+    time_seconds: float = 0.0
+    request_index: int | None = None
+    candidate_id: str | None = None
+
+    def identity(self) -> dict[str, object]:
+        if self.request_index is None:
+            return {"candidate_id": self.candidate_id}
+        return {
+            "path": str(self.path),
+            "request_index": self.request_index,
+            "time_seconds": self.time_seconds,
+        }
+
+
+def _source_timeout(deadline: float, *, assembling: bool = False) -> int:
+    if cancellation_requested():
+        raise RequestCancelled("Source review cancelled.")
+    assembly_reserve = 0 if assembling else 15
+    remaining = int(deadline - time.monotonic()) - assembly_reserve
+    if remaining < 1:
+        raise ToolError(
+            "Source review exceeded its time budget. Select fewer samples.",
+            code="source_review_timeout",
+            recommended_action="request_fewer_source_samples",
+            recommended_tool="render_source_contact_sheet",
+        )
+    return remaining if assembling else min(30, remaining)
+
+
+def _no_frames(
+    count: int, skipped: list[dict[str, object]], require_all: bool
+) -> ToolError:
+    return ToolError(
+        "Could not render every requested comparison frame."
+        if require_all
+        else "None of the candidates produced a visual frame.",
+        code="no_visual_frame",
+        recommended_action="probe_candidates_or_skip_visualization",
+        recommended_tool="probe_media",
+        details={"candidate_count": count, "skipped": skipped[:16]},
+    )
+
+
+def _source_selections(requests: object) -> list[tuple[str, int, float]]:
+    if not is_array(requests) or not 1 <= len(requests) <= 64:
+        raise ToolError("requests must contain between 1 and 64 source selections.")
+    selections: list[tuple[str, int, float]] = []
+    total = 0
+    for index, request in enumerate(requests):
+        if not is_object(request) or not isinstance(
+            raw_path := request.get("path"), str
+        ):
+            raise ToolError(f"requests[{index}] must supply a media path.")
+        if "samples" in request and "time_seconds" in request:
+            raise ToolError(
+                f"requests[{index}] accepts time_seconds or samples, not both."
+            )
+        samples = request.get("samples", 1)
+        at = request.get("time_seconds", 0)
+        if (
+            isinstance(samples, bool)
+            or not isinstance(samples, int)
+            or not 1 <= samples <= 12
+        ):
+            raise ToolError("samples must be between 1 and 12.")
+        if (
+            isinstance(at, bool)
+            or not isinstance(at, (int, float))
+            or at < 0
+            or not math.isfinite(at)
+        ):
+            raise ToolError("time_seconds must be a finite, non-negative number.")
+        total += samples
+        selections.append((raw_path, samples if "samples" in request else 0, float(at)))
+    if total > 64:
+        raise ToolError(
+            "A source contact sheet accepts at most 64 frames across all requests.",
+            code="source_sample_limit_exceeded",
+            recommended_action="request_fewer_source_samples",
+            recommended_tool="render_source_contact_sheet",
+        )
+    return selections
+
+
+def render_source_contact_sheet(arguments: dict[str, object]) -> dict[str, object]:
+    selections = _source_selections(arguments.get("requests"))
+    columns = arguments.get("columns", 4)
+    width = arguments.get("cell_width", 320)
+    if (
+        isinstance(columns, bool)
+        or not isinstance(columns, int)
+        or not 1 <= columns <= 8
+        or isinstance(width, bool)
+        or not isinstance(width, int)
+        or not 64 <= width <= 1920
+    ):
+        raise ToolError("Invalid contact-sheet grid dimensions.")
+    deadline = time.monotonic() + 180
+    frames: list[_MediaFrame] = []
+    skipped: list[dict[str, object]] = []
+    report_progress(0, 100, "Selecting source frames.")
+    for index, (raw_path, count, seconds) in enumerate(selections):
+        try:
+            timeout = _source_timeout(deadline)
+            path = expand_path(raw_path)
+            if (
+                _MEDIA_EXTENSIONS.get(path.suffix.lower()) not in {"video", "image"}
+                or not path.is_file()
+            ):
+                raise ToolError("Choose an existing video or image file.")
+            times = source_sample_times(path, count, timeout) if count else [seconds]
+        except RequestCancelled:
+            raise
+        except (ToolError, OSError) as exc:
+            skipped.append(
+                {
+                    "request_index": index,
+                    "path": raw_path,
+                    "time_seconds": seconds,
+                    "reason": str(exc)[-500:],
+                }
+            )
+            continue
+        frames.extend(_MediaFrame(path, at, request_index=index) for at in times)
+    if not frames:
+        raise _no_frames(len(selections), skipped, False)
+    destination = managed_preview_path(frames[0].path, "source-sheet.png")
+    result = _compose_media_sheet(
+        frames,
+        destination,
+        columns=columns,
+        cell_width=width,
+        overwrite=True,
+        require_all=False,
+        skipped=skipped,
+        deadline=deadline,
+    )
+    report_progress(100, 100, "Source contact sheet assembled.")
+    return result
 
 
 def render_media_contact_sheet(
@@ -1265,92 +1448,130 @@ def render_media_contact_sheet(
         raise ToolError("A contact sheet output must be PNG or JPEG.")
     if not 1 <= columns <= 8 or not 64 <= cell_width <= 1920:
         raise ToolError("Invalid contact-sheet grid dimensions.")
+    return _compose_media_sheet(
+        [_MediaFrame(path, candidate_id=name) for name, path in candidates],
+        output_path,
+        columns=columns,
+        cell_width=cell_width,
+        overwrite=overwrite,
+        require_all=require_all,
+        skipped=[],
+    )
+
+
+def _extract_media_frame(
+    ffmpeg: Path, frame: _MediaFrame, target: Path, width: int, timeout: int
+) -> None:
+    result = run_capture(
+        [
+            str(ffmpeg),
+            "-v",
+            "error",
+            "-nostdin",
+            "-y",
+            "-ss",
+            f"{frame.time_seconds:.9f}",
+            *(VISUAL_SOURCE_OPTIONS if frame.request_index is not None else ()),
+            "-i",
+            str(frame.path),
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-vf",
+            f"scale={width}:{width}:force_original_aspect_ratio=decrease:"
+            f"reset_sar=1:flags=lanczos,pad={width}:{width}:(ow-iw)/2:(oh-ih)/2,format=rgb24",
+            str(target),
+        ],
+        timeout=timeout,
+        max_output_bytes=262_144,
+    )
+    if result.returncode or not target.is_file() or not target.stat().st_size:
+        raise ToolError(result.stderr.strip() or "No video frame at this time.")
+
+
+def _compose_media_sheet(
+    frames: list[_MediaFrame],
+    output_path: Path,
+    *,
+    columns: int,
+    cell_width: int,
+    overwrite: bool,
+    require_all: bool,
+    skipped: list[dict[str, object]],
+    deadline: float | None = None,
+) -> dict[str, object]:
     ffmpeg = require_executable(
         discover_executables().ffmpeg, "ffmpeg", "SHOTCUT_FFMPEG_PATH"
     )
     output = OutputTransaction.prepare(
         output_path,
         overwrite=overwrite,
-        protected_paths=tuple(path for _, path in candidates),
+        protected_paths=tuple(frame.path for frame in frames),
     )
     cells: list[dict[str, object]] = []
-    skipped: list[dict[str, str]] = []
     try:
         with tempfile.TemporaryDirectory(
             prefix="shotcut-mcp-media-sheet-"
         ) as directory:
             temporary_dir = Path(directory)
-            for candidate_id, media_path in candidates:
+            for index, frame in enumerate(frames):
                 target = temporary_dir / f"frame-{len(cells):06d}.png"
-                result = run_capture(
-                    [
-                        str(ffmpeg),
-                        "-v",
-                        "error",
-                        "-y",
-                        "-ss",
-                        "0",
-                        "-i",
-                        str(media_path),
-                        "-frames:v",
-                        "1",
-                        "-vf",
-                        f"scale={cell_width}:{cell_width}:force_original_aspect_ratio=decrease:"
-                        f"reset_sar=1:flags=lanczos,pad={cell_width}:{cell_width}:(ow-iw)/2:(oh-ih)/2,format=rgb24",
-                        str(target),
-                    ],
-                    timeout=30,
-                    max_output_bytes=262_144,
-                )
-                if result.returncode or not target.is_file():
-                    skipped.append(
-                        {
-                            "candidate_id": candidate_id,
-                            "reason": (result.stderr.strip() or "no video frame")[
-                                -500:
-                            ],
-                        }
-                    )
+                try:
+                    timeout = 30 if deadline is None else _source_timeout(deadline)
+                    _extract_media_frame(ffmpeg, frame, target, cell_width, timeout)
+                except RequestCancelled:
+                    raise
+                except (ToolError, OSError) as exc:
+                    skipped.append({**frame.identity(), "reason": str(exc)[-500:]})
                     target.unlink(missing_ok=True)
                     continue
                 cells.append(
                     {
                         "cell_index": len(cells),
-                        "candidate_id": candidate_id,
-                        "path": str(media_path),
+                        **frame.identity(),
+                        "path": str(frame.path),
                     }
                 )
+                if frame.request_index is not None:
+                    report_progress(
+                        (index + 1) * 90 / len(frames), 100, "Rendered source frame."
+                    )
             if not cells or (require_all and skipped):
-                raise ToolError(
-                    "Could not render every requested comparison frame."
-                    if require_all
-                    else "None of the candidates produced a visual frame.",
-                    code="no_visual_frame",
-                    recommended_action="probe_candidates_or_skip_visualization",
-                    recommended_tool="probe_media",
-                    details={
-                        "candidate_count": len(candidates),
-                        "skipped": skipped[:16],
-                    },
-                )
+                raise _no_frames(len(frames), skipped, require_all)
+            columns = min(columns, len(cells))
             _assemble_stills(
                 ffmpeg,
                 temporary_dir / "frame-%06d.png",
                 output,
                 frame_count=len(cells),
-                columns=min(columns, len(cells)),
+                columns=columns,
                 cell_width=cell_width,
+                timeout=180
+                if deadline is None
+                else _source_timeout(deadline, assembling=True),
             )
+            if cancellation_requested():
+                raise RequestCancelled(
+                    "Contact sheet publication cancelled by the MCP client."
+                )
             output.commit()
     finally:
         output.cleanup()
-    return {
+    sheet: dict[str, object] = {
         "created": True,
         "path": str(output_path),
         "size_bytes": output_path.stat().st_size,
         "cells": cells,
         "skipped": skipped,
     }
+    if frames[0].request_index is not None:
+        sheet.update(
+            managed_output=True,
+            columns=columns,
+            rows=(len(cells) + columns - 1) // columns,
+        )
+    return sheet
 
 
 def _hardware_encoder_candidates() -> dict[str, list[str]]:
