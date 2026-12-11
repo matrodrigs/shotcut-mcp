@@ -7,11 +7,64 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from shotcut_mcp.errors import ToolError
+from shotcut_mcp.errors import RequestCancelled, ToolError
 from shotcut_mcp.media import analyze_media_quality, summarize_media
 
 
 class MediaQualityTests(unittest.TestCase):
+    def test_process_limits_fail_only_the_current_analyzer_and_cancellation_propagates(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.wav"
+            source.touch()
+            binary = Path(directory) / "ffmpeg"
+            binary.touch()
+            probe = {"streams": [{"index": 0, "codec_type": "audio"}]}
+            filters = SimpleNamespace(
+                returncode=0,
+                stdout=" .. silencedetect A->A\n .. ebur128 A->N\n",
+                stderr="",
+            )
+            success = SimpleNamespace(
+                returncode=0,
+                stdout="",
+                stderr="silence_start: 0\nsilence_end: 1 | silence_duration: 1\n",
+            )
+            failure = ToolError("timed out", code="process_timeout")
+
+            def run(command: list[str], **_kwargs: object) -> SimpleNamespace:
+                if "-filters" in command:
+                    return filters
+                if "ebur128" in command[command.index("-af") + 1]:
+                    raise failure
+                return success
+
+            with (
+                patch("shotcut_mcp.media.probe_media_raw", return_value=probe),
+                patch(
+                    "shotcut_mcp.media.discover_executables",
+                    return_value=SimpleNamespace(ffmpeg=binary),
+                ),
+                patch("shotcut_mcp.media.run_capture", side_effect=run),
+            ):
+                for analyzers in (["loudness", "silence"], ["silence", "loudness"]):
+                    result = analyze_media_quality(source, {"analyzers": analyzers})
+                    silence = result["analyzers"]["silence"]
+                    self.assertEqual(silence["status"], "ok")
+                    self.assertEqual(
+                        silence["streams"][0]["intervals"][0]["duration_seconds"], 1
+                    )
+                    self.assertEqual(
+                        result["analyzers"]["loudness"]["status"], "failed"
+                    )
+                    failure = ToolError(
+                        "output too large", code="process_output_limit_exceeded"
+                    )
+                failure = RequestCancelled()
+                with self.assertRaises(RequestCancelled):
+                    analyze_media_quality(source, {"analyzers": ["loudness"]})
+
     def test_failed_and_skipped_analyzers_preserve_successful_results(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source.mp4"
@@ -224,6 +277,7 @@ class MediaQualityTests(unittest.TestCase):
                 "streams": [
                     {"index": 0, "codec_type": "video"},
                     {"index": 1, "codec_type": "audio"},
+                    {"index": 2, "codec_type": "audio"},
                 ],
             }
             with (
@@ -236,7 +290,25 @@ class MediaQualityTests(unittest.TestCase):
                 patch("shotcut_mcp.media.run_capture", side_effect=analyze) as run,
             ):
                 result = analyze_media_quality(media_path, {})
+                self.assertEqual(run.call_count, 6)
+                options = {"analyzers": ["silence", "silence"], "audio_stream_index": 2}
+                selected = analyze_media_quality(media_path, options)
+                self.assertEqual(run.call_count, 7)
+                command = run.call_args.args[0]
+                self.assertEqual(command[command.index("-map") + 1], "0:2")
+                self.assertEqual(selected["streams"]["audio_stream_index"], 2)
+                self.assertEqual(selected["requested_analyzers"], ["silence"])
+                streams = selected["analyzers"]["silence"]["streams"]
+                self.assertEqual([item["stream_index"] for item in streams], [2])
+                probe["streams"].append({"index": 2, "codec_type": "audio"})
+                with self.assertRaises(ToolError) as caught:
+                    analyze_media_quality(media_path, options)
+                self.assertEqual(caught.exception.code, "media_stream_not_found")
+                self.assertEqual(run.call_count, 7)
 
+            self.assertEqual(
+                result["streams"], {"audio_stream_index": 1, "video_stream_index": 0}
+            )
             self.assertEqual(
                 result["analyzers"]["silence"]["streams"][0]["intervals"][0],
                 {"start_seconds": 1.0, "end_seconds": 3.0, "duration_seconds": 2.0},
@@ -257,7 +329,6 @@ class MediaQualityTests(unittest.TestCase):
                 result["analyzers"]["loudness"]["streams"][0]["integrated_lufs"],
                 -23.1,
             )
-            self.assertEqual(run.call_count, 6)
             self.assertTrue(
                 all(isinstance(call.args[0], list) for call in run.call_args_list)
             )

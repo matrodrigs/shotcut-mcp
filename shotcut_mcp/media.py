@@ -848,7 +848,7 @@ def analyze_media_quality(
         raise ToolError(
             "analyzers must be a non-empty subset of: " + ", ".join(QUALITY_ANALYZERS)
         )
-    analyzers = list(dict.fromkeys(requested))
+    analyzers = {name: QUALITY_ANALYZERS[name] for name in requested}
     start = _quality_number(
         arguments.get("start_seconds", 0), "start_seconds", minimum=0
     )
@@ -875,7 +875,7 @@ def analyze_media_quality(
         )
     )
     payload = probe_media_raw(media_path)
-    streams_by_type: dict[str, list[dict[str, object]]] = {}
+    stream_indices: dict[str, int | None] = {}
     for kind in ("audio", "video"):
         available_streams = [
             stream
@@ -908,26 +908,25 @@ def analyze_media_quality(
                         ],
                     },
                 )
-            streams_by_type[kind] = matches
+            selected = matches[0]
+        elif available_streams:
+            selected = available_streams[0]
         else:
-            streams_by_type[kind] = available_streams[:1]
+            continue
+        stream_indices[kind] = _probe_field(selected, "index", int)
     ffmpeg = require_executable(
         discover_executables().ffmpeg, "ffmpeg", "SHOTCUT_FFMPEG_PATH"
     )
     available = _available_ffmpeg_filters(ffmpeg)
     invocation_count = sum(
-        len(streams_by_type[kind])
-        for name in analyzers
-        for filter_name, kind in [QUALITY_ANALYZERS[name]]
-        if filter_name in available
+        filter_name in available and kind in stream_indices
+        for filter_name, kind in analyzers.values()
     )
     total = max(1, invocation_count)
     completed = 0
     report_progress(0, total, "Starting media quality analysis.")
     results: dict[str, AnalyzerResult] = {}
-    for name in analyzers:
-        filter_name, kind = QUALITY_ANALYZERS[name]
-        streams = streams_by_type[kind]
+    for name, (filter_name, kind) in analyzers.items():
         if filter_name not in available:
             results[name] = {
                 "status": "unavailable",
@@ -936,7 +935,7 @@ def analyze_media_quality(
                 "reason": f"FFmpeg filter {filter_name} is not installed.",
             }
             continue
-        if not streams:
+        if kind not in stream_indices:
             results[name] = {
                 "status": "not_applicable",
                 "filter": filter_name,
@@ -944,32 +943,42 @@ def analyze_media_quality(
                 "reason": f"The media has no {kind} stream.",
             }
             continue
-        stream_results: list[StreamAnalysis] = []
-        for stream in streams:
-            stream_index = _probe_field(stream, "index", int)
-            command = [
-                str(ffmpeg),
-                "-hide_banner",
-                "-nostats",
-                "-nostdin",
-                "-v",
-                "info",
-            ]
-            if start > 0:
-                command.extend(["-ss", f"{start:g}"])
-            command.extend(["-i", str(media_path)])
-            if duration is not None:
-                command.extend(["-t", f"{duration:g}"])
-            command.extend(["-map", f"0:{stream_index}"])
-            command.extend(["-vn", "-af"] if kind == "audio" else ["-an", "-vf"])
-            command.extend([_quality_filter(name, arguments), "-f", "null", "-"])
+        stream_index = stream_indices[kind]
+        command = [
+            str(ffmpeg),
+            "-hide_banner",
+            "-nostats",
+            "-nostdin",
+            "-v",
+            "info",
+        ]
+        if start > 0:
+            command.extend(["-ss", f"{start:.9f}"])
+        if duration is not None:
+            command.extend(["-t", f"{duration:.9f}"])
+        command.extend(["-i", str(media_path)])
+        command.extend(["-map", f"0:{stream_index}"])
+        command.extend(["-vn", "-af"] if kind == "audio" else ["-an", "-vf"])
+        command.extend([_quality_filter(name, arguments), "-f", "null", "-"])
+        item: StreamAnalysis
+        try:
             result = run_capture(
                 command,
                 timeout=timeout,
                 max_output_bytes=4 * 1024 * 1024,
             )
+        except RequestCancelled:
+            raise
+        except ToolError as exc:
+            if not exc.recoverable:
+                raise
+            item = {
+                "stream_index": stream_index,
+                "status": "failed",
+                "error": str(exc)[-1200:],
+            }
+        else:
             text = result.stderr + "\n" + result.stdout
-            item: StreamAnalysis
             if result.returncode:
                 item = {
                     "stream_index": stream_index,
@@ -980,23 +989,17 @@ def analyze_media_quality(
                 item = _successful_analysis(
                     name, text, stream_index, start, maximum_intervals
                 )
-            stream_results.append(item)
-            completed += 1
-            report_progress(
-                completed,
-                total,
-                f"Completed {name} analysis for stream {stream_index}.",
-            )
-        statuses = {item["status"] for item in stream_results}
         results[name] = {
-            "status": "ok"
-            if statuses == {"ok"}
-            else "partial"
-            if "ok" in statuses
-            else "failed",
+            "status": item["status"],
             "filter": filter_name,
-            "streams": stream_results,
+            "streams": [item],
         }
+        completed += 1
+        report_progress(
+            completed,
+            total,
+            f"Completed {name} analysis for stream {stream_index}.",
+        )
     if completed == 0:
         report_progress(total, total, "No applicable installed analyzers were run.")
     return {
@@ -1005,17 +1008,9 @@ def analyze_media_quality(
         "start_seconds": start,
         "duration_seconds": duration,
         "streams": {
-            "audio_stream_index": (
-                _probe_field(streams_by_type["audio"][0], "index", int)
-                if streams_by_type["audio"]
-                else None
-            ),
-            "video_stream_index": (
-                _probe_field(streams_by_type["video"][0], "index", int)
-                if streams_by_type["video"]
-                else None
-            ),
+            "audio_stream_index": stream_indices.get("audio"),
+            "video_stream_index": stream_indices.get("video"),
         },
         "analyzers": results,
-        "requested_analyzers": analyzers,
+        "requested_analyzers": list(analyzers),
     }
