@@ -127,17 +127,47 @@ def structured_output_schema(
     success_required = result.pop("required", [])
     if not isinstance(success_required, list) or not success_required:
         raise ValueError("Tool success output schemas must require stable fields.")
-    result["oneOf"] = [
-        {"required": success_required},
-        {"required": list(ERROR_OUTPUT_REQUIRED)},
-    ]
+    success: JsonSchema = {"required": success_required}
+    result["oneOf"] = [success, {"required": list(ERROR_OUTPUT_REQUIRED)}]
+    if "expected_revision" in success_required:
+        success["properties"] = {"expected_revision": STRING.copy()}
+    if tool_name == "render_status":
+        success["oneOf"] = [
+            {
+                "properties": {
+                    "delivery_complete": {"enum": [False]},
+                    "artifacts": {"maxItems": 0},
+                }
+            },
+            {
+                "required": ["editable_project_path"],
+                "properties": {
+                    "delivery_complete": {"enum": [True]},
+                    "status": {"enum": ["completed"]},
+                    "output_exists": {"enum": [True]},
+                    "editable_project_exists": {"enum": [True]},
+                    "editable_project_path": STRING.copy(),
+                    "rendered_project_revision": STRING.copy(),
+                    "artifacts": {
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "not": {
+                            "anyOf": [
+                                {"items": {"properties": {"kind": {"enum": [kind]}}}}
+                                for kind in RENDER_ARTIFACT_KINDS
+                            ]
+                        },
+                    },
+                },
+            },
+        ]
     if tool_name in {"plan_project_edit", "validate_project"}:
         properties["detail"] = {"type": "string", "enum": ["summary", "full"]}
         properties["result_truncated"] = {
             "type": "boolean",
             "description": "Full details exceeded the response budget. This read-only call did not change the saved project.",
         }
-        result["oneOf"][0]["properties"] = {"detail": {"enum": ["full"]}}
+        success["properties"] = {"detail": {"enum": ["full"]}}
         required = (
             [
                 "planned",
@@ -171,7 +201,11 @@ def structured_output_schema(
             "type": "boolean",
             "description": "True means the project change committed but details were omitted to fit the MCP response budget. Do not retry the mutation; inspect the returned revision.",
         }
-        result["oneOf"][0]["properties"] = {"result_truncated": {"enum": [False]}}
+        success["properties"] = {"result_truncated": {"enum": [False]}}
+        if "project" in success_required:
+            success_required.remove("project")
+            properties["detail"] = {"type": "string", "enum": ["summary"]}
+            success["oneOf"] = [{"required": ["project"]}, {"required": ["detail"]}]
         result["oneOf"].append(
             {
                 "required": [
@@ -709,11 +743,12 @@ BACKUP_OUTPUT_SCHEMA = _output_object(
     },
     description="Project-owned backup returned by list_project_backups.",
 )
+RENDER_ARTIFACT_KINDS = ["rendered_media", "editable_project"]
 RENDER_ARTIFACT_OUTPUT_SCHEMA = _output_object(
     {
         "kind": {
             "type": "string",
-            "enum": ["rendered_media", "editable_project"],
+            "enum": RENDER_ARTIFACT_KINDS,
         },
         "path": STRING,
         "uri": {
@@ -1614,6 +1649,7 @@ OUTPUT_SCHEMAS: dict[str, JsonSchema] = {
     ),
     "render_status": _result_schema(
         {
+            "detail": {"type": "string", "enum": ["summary"]},
             "job_id": STRING,
             "status": STRING,
             "project_path": STRING,
@@ -1654,16 +1690,11 @@ OUTPUT_SCHEMAS: dict[str, JsonSchema] = {
         [
             "job_id",
             "status",
-            "project_path",
             "rendered_project_revision",
             "progress_percent",
-            "in_frame",
-            "out_frame",
-            "range_duration_frames",
             "output_path",
             "output_exists",
             "output_size_bytes",
-            "editable_project_path",
             "editable_project_exists",
             "delivery_complete",
             "artifacts",
@@ -1705,9 +1736,6 @@ OUTPUT_SCHEMAS: dict[str, JsonSchema] = {
             "job_id",
             "status",
             "progress_percent",
-            "in_frame",
-            "out_frame",
-            "range_duration_frames",
             "output_path",
             "output_exists",
             "output_size_bytes",

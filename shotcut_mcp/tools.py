@@ -213,6 +213,18 @@ def capabilities(arguments: dict[str, object]) -> dict[str, object]:
     }
 
 
+def render_status_tool(arguments: dict[str, object]) -> Mapping[str, object]:
+    status = render_status(arguments.get("job_id", ""))
+    if arguments.get("detail") != "summary":
+        return status
+    fields = OUTPUT_SCHEMAS["render_status"]["properties"]
+    return {
+        **{key: value for key, value in status.items() if key in fields},
+        "detail": "summary",
+        "log_tail": None,
+    }
+
+
 def _preview_revision(arguments: dict[str, object]) -> str | None:
     revision = arguments.get("expected_revision")
     if revision is not None and not isinstance(revision, str):
@@ -333,6 +345,7 @@ def _edit_project_input_schema() -> JsonSchema:
                 ),
             },
             "operations": _operations_input_schema(),
+            "detail": WRITE_DETAIL,
             "force": {"type": "boolean", "default": False},
             "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300},
         },
@@ -419,6 +432,10 @@ RESULT_DETAIL: JsonSchema = {
     "enum": ["full", "summary"],
     "default": "full",
     "description": "Summary omits the project snapshot and XML diff. Large full responses may automatically return a summary with result_truncated=true.",
+}
+WRITE_DETAIL: JsonSchema = {
+    **RESULT_DETAIL,
+    "description": "Summary skips the project snapshot. Keep the saved revision and operation results.",
 }
 PREVIEW_REVISION: JsonSchema = {
     "type": "string",
@@ -777,6 +794,7 @@ TOOLS: list[ToolDefinition] = [
         "inputSchema": _object_schema(
             {
                 "project_path": PATH,
+                "detail": WRITE_DETAIL,
                 "width": {"type": "integer", "minimum": 16, "default": 1920},
                 "height": {"type": "integer", "minimum": 16, "default": 1080},
                 "fps_num": {"type": "integer", "minimum": 1, "default": 30},
@@ -1244,7 +1262,16 @@ TOOLS: list[ToolDefinition] = [
         "name": "render_status",
         "title": "Get render status",
         "description": "Poll a known job_id until terminal and report meaningful status, progress or ETA changes. Present both artifacts only when delivery_complete=true. A completed job can lose its original output. Check status_note or use list_render_jobs for an unknown id.",
-        "inputSchema": _object_schema({"job_id": {"type": "string"}}, ["job_id"]),
+        "inputSchema": _object_schema(
+            {
+                "job_id": {"type": "string"},
+                "detail": {
+                    **RESULT_DETAIL,
+                    "description": "Poll with summary for progress and verified artifacts. Use full for logs and diagnostics.",
+                },
+            },
+            ["job_id"],
+        ),
         "annotations": _READ_ONLY_ANNOTATIONS.copy(),
     },
     {
@@ -1452,7 +1479,7 @@ HANDLERS: dict[str, Callable[[dict[str, object]], Mapping[str, object]]] = {
     "open_in_shotcut": open_in_shotcut_tool,
     "start_render": start_render,
     "export_marker_chapters": export_marker_chapters,
-    "render_status": lambda arguments: render_status(arguments.get("job_id", "")),
+    "render_status": render_status_tool,
     "list_render_jobs": list_render_jobs,
     "cancel_render": lambda arguments: cancel_render(arguments.get("job_id", "")),
     "list_project_backups": list_backups_tool,

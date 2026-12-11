@@ -90,6 +90,52 @@ class ProjectViewTests(unittest.TestCase):
             ProtocolSession(protocol_version=version),
         )
 
+    def test_summary_writes_keep_the_saved_revision_and_item_bindings(self) -> None:
+        settings = {"project_path": str(self.path), "detail": "summary"}
+        operation = {
+            "op": "add_generator",
+            "track": "V1",
+            "generator": "color",
+            "color": "#ff0000",
+            "duration_frames": 20,
+            "as": "intro",
+        }
+        with patch(
+            "shotcut_mcp.project.validate_project_file",
+            return_value={"valid": True, "return_code": 0, "diagnostic": None},
+        ):
+            created = self.call("create_project", settings)["result"]
+            revision = created["structuredContent"]["revision"]
+            edit = dict(settings, expected_revision=revision, operations=[operation])
+            edited = self.call("edit_project", edit)["result"]
+            conflict = self.call("edit_project", edit)["result"]
+
+        for name, result, flag in (
+            ("create_project", created, "created"),
+            ("edit_project", edited, "edited"),
+        ):
+            data = result["structuredContent"]
+            self.assertTrue(data[flag])
+            self.assertTrue(data["validation"]["valid"])
+            self.assertEqual(data["detail"], "summary")
+            self.assertNotIn("project", data)
+            self.assertNotIn("result_truncated", data)
+            self.assertIn("operation_results", data)
+            schema = next(
+                tool["outputSchema"] for tool in TOOLS if tool["name"] == name
+            )
+            self.assertEqual(schema_errors(data, schema), [])
+        saved = edited["structuredContent"]
+        self.assertEqual(saved["previous_revision"], revision)
+        self.assertTrue(Path(saved["backup_path"]).is_file())
+        self.assertTrue(conflict["isError"])
+        reopened = ProjectDocument.load(self.path).snapshot()
+        self.assertEqual(saved["revision"], reopened["revision"])
+        self.assertEqual(
+            saved["item_bindings"]["intro"],
+            reopened["tracks"][0]["items"][0]["item_ref"],
+        )
+
     def test_creation_stops_between_sources_without_saving_a_partial_project(
         self,
     ) -> None:
@@ -307,6 +353,7 @@ class ProjectViewTests(unittest.TestCase):
         result = response["result"]["structuredContent"]
         self.assertNotIn("project", result)
         self.assertNotIn("unified_diff", result)
+        self.assertIn("40 to 30 frames", response["result"]["content"][0]["text"])
         summary = result["changes"]
         self.assertEqual((summary["before_frames"], summary["after_frames"]), (40, 30))
         self.assertEqual(summary["tracks"][0]["removed"], 1)

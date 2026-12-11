@@ -125,6 +125,9 @@ class RenderDeliveryTests(unittest.TestCase):
                     self.assertTrue(result["valid"])
                     advice = result["export"]
                     self.assertEqual(advice["ok"], error is None, advice)
+                    summary = reply["result"]["content"][0]["text"]
+                    self.assertIn("ready=", summary)
+                    self.assertIn("export.ok=" + str(error is None).lower(), summary)
                     if error is not None:
                         self.assertEqual(advice["error_code"], error)
                     else:

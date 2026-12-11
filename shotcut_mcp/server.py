@@ -251,10 +251,23 @@ def _encoded_size(value: object, maximum: int | None = None) -> int:
 
 
 def _success_result_text(tool_name: str | None, payload: Mapping[str, object]) -> str:
-    if payload.get("result_truncated") is True:
-        if tool_name in {"plan_project_edit", "validate_project"}:
-            return "Summary only. Details exceeded the message limit. The saved project is unchanged."
-        return "Project change committed. Do not repeat the edit."
+    if tool_name == "plan_project_edit":
+        changes = payload.get("changes")
+        if is_object(changes):
+            return (
+                f"Plan only. Timeline changes from {changes['before_frames']} to "
+                f"{changes['after_frames']} frames across {changes['affected_track_count']} affected tracks. "
+                "The saved project is unchanged."
+            )
+        return "Plan only. The saved project is unchanged."
+    if tool_name == "validate_project":
+        export = payload.get("export")
+        text = f"Project valid={str(payload.get('valid')).lower()}, ready={str(payload.get('ready')).lower()}."
+        if is_object(export):
+            text += f" Proposed export.ok={str(export.get('ok')).lower()}. No export started."
+        return text
+    if tool_name in PROJECT_COMMIT_FIELDS and payload.get("result_truncated") is True:
+        return "Project change committed. Inspect the saved revision. Do not repeat the edit."
     if tool_name == "render_review_clip":
         return "Audiovisual review ready. Show the playable MP4 resource or path; this temporary review is replaced by the next review for this project."
     if tool_name == "shotcut_doctor":
@@ -267,13 +280,16 @@ def _success_result_text(tool_name: str | None, payload: Mapping[str, object]) -
         if status == "failed":
             return "Runtime checks failed. Explain the issues and recovery guidance in structuredContent."
         return "Tested Shotcut/MLT pair; runtime checks passed. Project-specific validation still applies."
+    if tool_name == "create_project":
+        return "Project created. Use the saved revision for further edits."
+    if tool_name == "restore_project_backup":
+        return "Backup restored. Inspect the saved revision before editing."
     if tool_name == "edit_project":
         operations = payload.get("operation_results")
         count = len(operations) if is_array(operations) else 0
         return (
-            f"Project edit committed with {count} operation result(s). Summarize the "
-            "changes for the user and show a visual review when the edits are visual. "
-            "Complete details are in structuredContent."
+            f"Edit committed with {count} operation result(s). "
+            "Use the saved revision to preview visual changes."
         )
     if tool_name == "start_render":
         job_id = payload.get("job_id")
@@ -304,7 +320,7 @@ def _success_result_text(tool_name: str | None, payload: Mapping[str, object]) -
             "but do not narrate unchanged polls."
         )
     label = tool_name or "Tool"
-    return f"{label} completed. The complete result is available in structuredContent."
+    return f"{label} completed. See structuredContent."
 
 
 def _artifact_resource_links(

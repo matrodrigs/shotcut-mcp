@@ -394,6 +394,14 @@ def _write_validated(
     }
 
 
+def _saved_view(
+    document: ProjectDocument, arguments: dict[str, object]
+) -> dict[str, object]:
+    if arguments.get("detail") == "summary":
+        return {"detail": "summary"}
+    return {"project": document.snapshot()}
+
+
 def create_project(arguments: dict[str, object]) -> dict[str, object]:
     path = expand_path(arguments.get("project_path", ""))
     if path.suffix.lower() not in {".mlt", ".xml"}:
@@ -462,7 +470,7 @@ def create_project(arguments: dict[str, object]) -> dict[str, object]:
         "created": True,
         **saved,
         "operation_results": results,
-        "project": document.snapshot(),
+        **_saved_view(document, arguments),
     }
 
 
@@ -826,7 +834,7 @@ def edit_project(arguments: dict[str, object]) -> dict[str, object]:
         **saved,
         "operation_results": candidate.operation_results,
         "item_bindings": candidate.document.item_bindings(),
-        "project": candidate.document.snapshot(),
+        **_saved_view(candidate.document, arguments),
     }
 
 
