@@ -77,7 +77,7 @@
   }
 
   function cue(value, dissolve = true) {
-    draw(value, dissolve && score.paused && !timeline.classList.contains("wide"));
+    draw(value, dissolve && !timeline.classList.contains("wide"));
     if (!score.paused && score.readyState) score.currentTime = frame / fps;
   }
 
@@ -115,6 +115,8 @@
   });
   score.addEventListener("ended", () => draw(last));
 
+  const dragThreshold = 8;
+  let pressX = null;
   let dragging = false;
   function preview(event) {
     const bounds = seek.getBoundingClientRect();
@@ -129,21 +131,28 @@
     skimmer.style.setProperty("--point", ratio * 100 + "%");
     skimmer.hidden = false;
   }
-  function hidePreview() {
-    skimmer.hidden = true;
+  function endSeek() {
+    pressX = null;
     dragging = false;
   }
-  seek.addEventListener("pointerdown", preview);
+  function hidePreview() {
+    skimmer.hidden = true;
+    endSeek();
+  }
+  seek.addEventListener("pointerdown", event => {
+    pressX = event.clientX;
+    preview(event);
+  });
   seek.addEventListener("pointermove", event => {
-    if (!dragging && event.buttons) {
+    if (!dragging && pressX !== null && Math.abs(event.clientX - pressX) >= dragThreshold) {
       dragging = true;
       timeline.classList.remove("dissolve");
     }
     preview(event);
   });
   seek.addEventListener("pointerup", event => {
-    dragging = false;
-    if (event.pointerType === "touch") hidePreview();
+    endSeek();
+    if (event.pointerType === "touch") skimmer.hidden = true;
   });
   seek.addEventListener("pointerleave", hidePreview);
   seek.addEventListener("pointercancel", hidePreview);

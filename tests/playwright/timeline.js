@@ -27,10 +27,14 @@ async page => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   const film = page.locator(".film");
   const center = box.y + box.height / 2;
-  await page.mouse.move(box.x + box.width * .1, center);
+  const start = box.x + box.width * .1;
+  await page.mouse.move(start, center);
   await page.mouse.down();
+  await page.mouse.move(start + 3, center);
+  const fading = await film.locator(".showing").evaluate(image => image.getAnimations().length);
   await page.mouse.move(box.x + box.width * .5, center, { steps: 8 });
   await page.mouse.up();
+  if (!fading) throw new Error("Slight movement canceled the shot transition");
   if (await film.evaluate(el => el.getAnimations({ subtree: true }).length)) {
     throw new Error("A transition continued during scrubbing");
   }

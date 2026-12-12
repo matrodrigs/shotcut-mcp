@@ -44,7 +44,6 @@ button, .button, .inline, .github, .brand, .back, .navbar a {
 button { min-width: 42px; min-height: 42px }
 :focus-visible { outline: 3px solid #ff9a6a; outline-offset: 4px }
 a, button, summary { transition: color .16s, background-color .16s, border-color .16s }
-button:hover, .navbar nav a:hover, footer a:hover { color: var(--orange) }
 h1, h2, h3 { line-height: 1.04; text-wrap: balance; letter-spacing: -.04em }
 p { text-wrap: pretty }
 code, pre { font: .92em/1.65 var(--mono) }
@@ -70,7 +69,6 @@ button:not(.active) .alternate, button.active .i:first-child { display: none }
 .navbar nav a { min-height: 42px; gap: 6px }
 .navbar nav .i, .github .i:last-child { width: 15px; height: 15px }
 .github { justify-self: end; border: 1px solid #f0f7ff52; border-radius: 8px; padding: 9px 15px; font-weight: 600; background: #0b101230 }
-.github:hover, .watch:hover { border-color: #ffffffba; background-color: #ffffff14 }
 
 .theater { --video: clamp(54px, 4.35vw, 74px); --audio: clamp(36px, 2.95vw, 48px); --rule: 36px }
 .screen {
@@ -131,7 +129,6 @@ button:not(.active) .alternate, button.active .i:first-child { display: none }
 .button { border-radius: 8px; min-height: 54px; padding: 0 24px; font-size: 1.02rem; font-weight: 650; letter-spacing: -.015em }
 .primary { background: var(--orange); color: #140c09; gap: 18px }
 .primary .i { stroke-width: 2.2 }
-.primary:hover { background-color: #ff9268 }
 .watch { border: 1px solid #ffffff62; background: #0a101354 }
 .watch .i { width: 18px; height: 18px }
 .no-js .deck, .no-js .copy, .no-js .tabs { display: none }
@@ -151,7 +148,6 @@ button:not(.active) .alternate, button.active .i:first-child { display: none }
 .view { margin-right: -10px; gap: 7px }
 .view span, #photo { font: .8rem var(--mono); color: #b5bfc7; margin-right: 13px }
 #photo { padding-block: 12px }
-#photo:hover { color: var(--paper); text-decoration: underline }
 .timeline { display: grid; grid-template-columns: 79px 1fr; --gap: 5px }
 .channels, .sequence { display: grid; grid-template-rows: var(--rule) var(--video) var(--audio); gap: var(--gap) }
 .channels { font: 500 .82rem var(--mono); color: #d8e0e5 }
@@ -263,7 +259,6 @@ h2 { font-size: clamp(2.65rem, 4vw, 4.4rem); font-weight: 640 }
 h3, summary { letter-spacing: -.025em; font-size: clamp(1.12rem, 1.51vw, 1.49rem); line-height: 1.3; font-weight: 600 }
 .section p { color: var(--copy); max-width: 65ch; font-size: 1.05rem; line-height: 1.64; margin-top: 10px }
 .section p a, footer p a { text-decoration: underline }
-.section p a:hover, .inline:hover { text-decoration: underline; text-decoration-thickness: 1.5px }
 .inline { font-weight: 610; margin-top: 32px; letter-spacing: -.015em }
 .inline .i { width: 18px; height: 18px; color: var(--orange); stroke-width: 2.2 }
 .inline span { font: .8rem var(--mono); color: var(--copy); margin-left: 3px }
@@ -291,7 +286,6 @@ h3, summary { letter-spacing: -.025em; font-size: clamp(1.12rem, 1.51vw, 1.49rem
   border-radius: 50%;
   transition: background .2s;
 }
-.original [data-demo]:hover span { background: var(--orange) }
 .original [data-demo] .i { width: 27px; height: 27px }
 figcaption > div { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; align-items: center; margin-top: 22px }
 figcaption b { font-size: 1.3rem; letter-spacing: -.03em }
@@ -303,8 +297,7 @@ summary { cursor: pointer; display: flex; align-items: center; justify-content: 
 summary::-webkit-details-marker { display: none }
 details:first-child summary { padding-top: 8px }
 summary .i { transition: transform .2s }
-summary:hover, details[open] summary .i { color: var(--orange) }
-details[open] summary .i { transform: rotate(45deg) }
+details[open] summary .i { color: var(--orange); transform: rotate(45deg) }
 .section details p { margin: 0 0 24px }
 .prompt, .codeblock { padding: 20px; display: flex; align-items: start; gap: 16px; justify-content: space-between; border-radius: 10px; background: #141d22; margin-bottom: 24px }
 blockquote { text-wrap: pretty; line-height: 1.55; font-size: 1.04rem; overflow-wrap: anywhere }
@@ -320,14 +313,11 @@ blockquote { text-wrap: pretty; line-height: 1.55; font-size: 1.04rem; overflow-
 .tabs a .i { visibility: hidden }
 .tabs a[aria-selected=true] { color: var(--orange); font-weight: 700 }
 .tabs a[aria-selected=true] .i { visibility: visible }
-.tabs a:hover { color: var(--orange) }
 .instructions { overflow-wrap: anywhere }
 .instructions h3 { font-size: clamp(1.5rem, 2vw, 2.2rem) }
 .instructions .button { background-color: var(--coal); color: var(--paper); margin-top: 22px }
-.instructions .button:hover { background-color: #24363d }
 .instructions .codeblock { display: block; background: #10181e; color: var(--paper); margin-block: 22px 18px; position: relative; padding: 54px 24px 22px }
 .codeblock .copy { position: absolute; top: 12px; right: 14px }
-.codeblock .copy:hover { color: #ff875d }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2 }
 .instructions summary { font-size: 1.05rem }
 .instructions dl { display: grid; grid-template-columns: auto 1fr; gap: 14px 24px; margin: 20px 0 }
@@ -347,6 +337,17 @@ dialog::backdrop { background: #010608e0 }
 .dialog-head h2 { font-size: 1.1rem; letter-spacing: -.01em }
 .dialog-head .inline { margin: 0 12px 0 auto; min-height: 42px; font-size: .88rem }
 dialog video { aspect-ratio: 16/9; width: 100% }
+
+@media (hover: hover) {
+  button:hover, summary:hover, .navbar nav a:hover, footer a:hover, .tabs a:hover { color: var(--orange) }
+  .github:hover, .watch:hover { border-color: #ffffffba; background-color: #ffffff14 }
+  .primary:hover { background-color: #ff9268 }
+  #photo:hover { color: var(--paper); text-decoration: underline }
+  .section p a:hover, .inline:hover { text-decoration: underline; text-decoration-thickness: 1.5px }
+  .original [data-demo]:hover span { background: var(--orange) }
+  .instructions .button:hover { background-color: #24363d }
+  .codeblock .copy:hover { color: #ff875d }
+}
 
 @media (min-width: 901px) and (max-height: 810px) {
   :root { --header: 76px }
@@ -530,9 +531,14 @@ dialog video { aspect-ratio: 16/9; width: 100% }
     dialog[open]::backdrop { opacity: 0 }
   }
   .actions .primary .i, .back .i, a[download] .i { transition: translate .18s var(--ease-out) }
-  .actions .primary:is(:hover, :focus-visible) .i { translate: 3px 0 }
-  .back:is(:hover, :focus-visible) .i { translate: 0 -3px }
-  a[download]:is(:hover, :focus-visible) .i { translate: 0 2px }
+  .actions .primary:focus-visible .i { translate: 3px 0 }
+  .back:focus-visible .i { translate: 0 -3px }
+  a[download]:focus-visible .i { translate: 0 2px }
+  @media (hover: hover) {
+    .actions .primary:hover .i { translate: 3px 0 }
+    .back:hover .i { translate: 0 -3px }
+    a[download]:hover .i { translate: 0 2px }
+  }
   .controls button { transition: color .16s, scale .14s var(--ease-out) }
   .controls button:active { scale: .9 }
 }
