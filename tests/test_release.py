@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -65,6 +66,17 @@ class ReleaseBundleTests(unittest.TestCase):
                 self.assertNotIn(".claude-plugin/plugin.json", bundle.namelist())
                 self.assertNotIn(".claude-plugin/marketplace.json", bundle.namelist())
                 self.assertNotIn(".codex-plugin/plugin.json", bundle.namelist())
+                readme = bundle.read("README.md").decode("utf-8")
+                release = (
+                    f"https://github.com/matrodrigs/shotcut-mcp/blob/v{self.version}"
+                )
+                self.assertIn(f"]({release}/docs/migration-v2.md)", readme)
+                self.assertIn(f"]({release}/docs/installation.md#codex)", readme)
+                self.assertIn("](#quick-start)", readme)
+                for link in re.findall(r"\]\(([^()\s]+)\)", readme):
+                    target = urlsplit(link)
+                    if target.path and not target.scheme:
+                        self.assertIn(target.path, bundle.namelist())
                 extracted = root / "extracted"
                 bundle.extractall(extracted)
             checksum = Path(first["checksum"]).read_text(encoding="ascii")

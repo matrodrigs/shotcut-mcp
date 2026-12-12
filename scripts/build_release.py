@@ -137,6 +137,13 @@ def build_release(version: str, output_dir: Path) -> ReleaseArtifacts:
     with zipfile.ZipFile(artifact, "w") as bundle:
         for relative in members:
             content = (ROOT / relative).read_bytes().replace(b"\r\n", b"\n")
+            if relative == Path("README.md"):
+                repository = manifest["repository"]["url"].removesuffix(".git")
+                content = re.sub(
+                    rb"\]\((?=[\w./-]+\.md(?:#|\)))",
+                    f"]({repository}/blob/v{version}/".encode(),
+                    content,
+                )
             bundle.writestr(_zip_info(relative), content)
 
     names = verify_bundle(artifact, version)
