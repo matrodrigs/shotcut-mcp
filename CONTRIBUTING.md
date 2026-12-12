@@ -38,9 +38,13 @@ Explain the user-visible symptom, the invariant or workflow affected, the fix an
 
 ## Performance measurements
 
-Run `python -B scripts/benchmark_performance.py --clips 1000 --samples 3 --4k` with Shotcut installed. It creates temporary media and projects, measures public MCP dispatch, and prints JSON to stdout and progress to stderr. Use `--clips 100`, `1000`, or `10000` to compare timeline sizes; omit `--4k` for 1080p. `--diff-lines` controls a separate large-diff measurement, including peak Python allocations (not MLT process memory).
+For in-memory editing, run `python -B scripts/benchmark_performance.py --edits-only --clips 1000 --samples 3`. This mode requires only Python. Repeat with `--clips 100` and `--clips 5000` to compare timeline sizes. Each sample loads a fresh project, times only the edits and then checks the duration and clip count.
 
-Compare first-call and repeated-call timings on the same machine and runtime. These synthetic workloads repeat a one-second H.264 source without effects; they exclude client transport and AI latency. Keep timing thresholds out of the ordinary suite: regression tests instead check renderer launches, cache invalidation, exact frames, diff output, and file preservation.
+The append benchmark adds 400 color clips to an empty track. The remaining batches work backwards through 50 clips of 30 frames each. The item edits trim one frame with ripple, split at frame 15 or remove the entire clip with ripple. The range edits start 10 frames into each clip and either insert a five-frame gap or remove five frames with ripple. Compare `remove_range_50` on the last 50 clips with `remove_range_spread_50` on clips spaced across the track.
+
+For public MCP calls, run `python -B scripts/benchmark_performance.py --clips 1000 --samples 3 --4k` with Shotcut installed. This mode repeats a one-second H.264 source without effects and excludes client transport and AI latency. Omit `--4k` for 1080p. Use `--diff-lines` to control a separate large-diff measurement that includes peak Python allocations.
+
+Both modes use temporary projects and print JSON to stdout. Compare first-call and repeated-call timings on the same machine and runtime. Keep timing thresholds out of the ordinary suite. Regression tests check renderer launches, cache invalidation, exact frames, diff output and file preservation.
 
 ## Releasing
 
