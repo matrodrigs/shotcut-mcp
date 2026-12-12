@@ -42,6 +42,39 @@ class ErrorContractTests(unittest.TestCase):
         )
         self.assertEqual(replies[-1], {"jsonrpc": "2.0", "id": 2, "result": {}})
 
+    def test_nonfinite_numbers_never_reach_tools(self) -> None:
+        call = request(
+            "tools/call",
+            2,
+            name="analyze_media_quality",
+            arguments={"path": "Infinity.mp4", "duration_seconds": "seconds"},
+        )
+        template = json.dumps(call)
+        numbers = ["NaN", "Infinity", "-Infinity"]
+        messages = [
+            json.dumps(request("initialize", protocolVersion="2025-11-25")),
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}',
+            '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1e999}}',
+            *(template.replace('"seconds"', value) for value in numbers),
+            template.replace('"seconds"', "1e999"),
+            json.dumps(dict(call, id=3)).replace('"seconds"', "1.25e1"),
+        ]
+        output = io.BytesIO()
+        analyze = Mock(return_value={})
+        with patch.dict(HANDLERS, {"analyze_media_quality": analyze}):
+            serve(io.BytesIO(("\n".join(messages) + "\n").encode()), output)
+        analyze.assert_called_once_with(
+            {"path": "Infinity.mp4", "duration_seconds": 12.5}
+        )
+        replies = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(len(replies), 3 + len(numbers))
+        for reply in replies[1 : 1 + len(numbers)]:
+            self.assertIsNone(reply["id"])
+            self.assertEqual(reply["error"]["code"], -32700)
+        by_id = {reply["id"]: reply for reply in replies[-2:]}
+        self.assertEqual(by_id[2]["error"]["code"], -32602)
+        self.assertIn("result", by_id[3])
+
     def test_rpc_failures_explain_the_safe_next_action(self) -> None:
         for call, code, action in (
             (request("tools/list"), -32002, "initialize_session"),

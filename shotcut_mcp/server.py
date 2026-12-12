@@ -1133,9 +1133,14 @@ class _StdioRuntime:
         respond(response)
 
 
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"Invalid JSON constant: {value}")
+
+
 def serve(input_stream: BinaryIO, output_stream: BinaryIO) -> None:
     runtime = _StdioRuntime(output_stream)
     message_size_limit = _message_size_limit()
+    decoder = json.JSONDecoder(parse_constant=_reject_json_constant)
     try:
         while True:
             raw_line = input_stream.readline(message_size_limit + 1)
@@ -1153,8 +1158,8 @@ def serve(input_stream: BinaryIO, output_stream: BinaryIO) -> None:
             if not raw_line.strip():
                 continue
             try:
-                message: object = json.loads(raw_line.decode("utf-8"))
-                # json.loads accepts lone surrogates that could break UTF-8 replies after a write.
+                message: object = decoder.decode(raw_line.decode("utf-8"))
+                # JSONDecoder accepts lone surrogates that could break UTF-8 replies after a write.
                 if b"\\ud" in raw_line or b"\\uD" in raw_line:
                     _encoded_size(message)
             except (ValueError, RecursionError):

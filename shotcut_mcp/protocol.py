@@ -228,6 +228,8 @@ def _string_schema_errors(
 def _number_schema_errors(
     value: int | float, schema: Mapping[str, object], path: str
 ) -> list[str]:
+    if isinstance(value, float) and not math.isfinite(value):
+        return [f"{path} must be a finite number."]
     errors: list[str] = []
     minimum = schema.get("minimum")
     maximum = schema.get("maximum")
