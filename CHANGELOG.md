@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.1.0 (2026-12-12)
+
+- Speed up batches of trims, splits, clip removals, gap insertions and range cuts on long timelines, including cuts proposed by silence detection.
+- Keep interleaved playlist extensions in place when editing nearby clips and preserve custom metadata on gaps.
+- Reduce the wait for the tool catalog and the first `shotcut_status` check. Skip unnecessary executable searches when a configured path or a bundled program is available.
+- Show the connected server version in `--check-client` and report a failed shutdown even when the tool catalog loaded successfully.
+- Reject non-finite numbers before running tools and continue processing the next MCP message.
+- Link the packaged README to the installation and migration guides for the matching release.
+
 ## 2.0.0 (2026-12-11)
 
 ### Migration
