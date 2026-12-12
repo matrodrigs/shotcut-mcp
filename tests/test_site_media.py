@@ -17,6 +17,20 @@ PHOTOS = {
 
 
 class SiteMediaTests(unittest.TestCase):
+    def test_prompt_examples_start_collapsed(self) -> None:
+        examples = []
+
+        def record(tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            if tag == "details" and dict(attrs).get("name") == "examples":
+                examples.append(dict(attrs))
+
+        parser = HTMLParser()
+        with patch.object(parser, "handle_starttag", record):
+            parser.feed((ASSETS.parent / "index.html").read_text(encoding="utf-8"))
+        self.assertTrue(examples)
+        for example in examples:
+            self.assertNotIn("open", example)
+
     def test_first_light_uses_full_size_stills_on_the_site_and_in_shotcut(self) -> None:
         with ZipFile(ASSETS / "first-light.zip") as bundle:
             project = ET.fromstring(bundle.read("first-light.mlt"))

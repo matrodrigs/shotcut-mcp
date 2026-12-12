@@ -263,6 +263,12 @@ blockquote { text-wrap: pretty; line-height: 1.55; font-size: 1.04rem; overflow-
 #install { background: #e9efef; color: #0f191e; --copy: #3e525a; --line: #bacaca; --orange: #b03b10; color-scheme: light }
 .intro { align-items: start }
 .intro p { margin-top: 0 }
+@media (min-width: 901px) {
+  .intro > * { text-box: trim-start cap alphabetic }
+  @supports not (text-box: trim-start cap alphabetic) {
+    .intro p { margin-top: clamp(0px, .7vw - .45rem, .35rem) }
+  }
+}
 .setup { border-block: 1px solid var(--line); padding-block: clamp(36px, 4.3vw, 68px); margin-top: 44px; grid-template-columns: 4fr 7fr }
 .tabs a { font-size: 1.25rem; padding: 20px 0; font-weight: 550; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); color: var(--copy); letter-spacing: -.03em }
 .tabs a:first-child { padding-top: 0 }
@@ -427,6 +433,43 @@ dialog video { aspect-ratio: 16/9; width: 100% }
 @media (max-height: 480px) {
   .wide .timeline { display: none }
   .wide .deck { padding-bottom: 0 }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root { --ease-out: cubic-bezier(.22, .75, .25, 1) }
+  @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+    details::details-content {
+      interpolate-size: allow-keywords;
+      overflow: hidden;
+      block-size: 0;
+      opacity: 0;
+      transition: block-size .26s var(--ease-out), opacity .18s ease, content-visibility .26s allow-discrete;
+    }
+    details[open]::details-content { block-size: auto; opacity: 1 }
+  }
+  @keyframes enter {
+    from { opacity: 0; translate: 0 6px }
+  }
+  .instructions [role="tabpanel"]:not([hidden]), .navbar nav.open {
+    animation: enter .2s var(--ease-out);
+  }
+  dialog {
+    opacity: 0;
+    scale: .98;
+    transition: opacity .18s, scale .22s var(--ease-out), display .22s allow-discrete, overlay .22s allow-discrete;
+  }
+  dialog[open] { opacity: 1; scale: 1 }
+  dialog::backdrop { opacity: 0; transition: opacity .18s, display .22s allow-discrete, overlay .22s allow-discrete }
+  dialog[open]::backdrop { opacity: 1 }
+  @starting-style {
+    dialog[open] { opacity: 0; scale: .98 }
+    dialog[open]::backdrop { opacity: 0 }
+  }
+  .actions .primary .i, .back .i, a[download] .i { transition: translate .18s var(--ease-out) }
+  .actions .primary:is(:hover, :focus-visible) .i { translate: 3px 0 }
+  .back:is(:hover, :focus-visible) .i { translate: 0 -3px }
+  a[download]:is(:hover, :focus-visible) .i { translate: 0 2px }
+  .controls button { transition: color .16s, scale .14s var(--ease-out) }
+  .controls button:active { scale: .9 }
 }
 @media (prefers-reduced-motion: reduce) {
   :root { scroll-behavior: auto }
