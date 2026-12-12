@@ -25,6 +25,9 @@
   const score = $("#score");
   const status = $("#reel-status");
   const counter = $("#now");
+  const skimmer = $(".skimmer");
+  const thumbnail = $(".frame-preview img");
+  const [previewName, previewTime] = $$(".frame-preview span");
   const clips = $$(".stills div");
   const pictures = $$(".film img");
   const photo = $("#photo");
@@ -33,6 +36,8 @@
   const names = ["Launch", "Eagle", "Visor", "Footprint", "Earthrise"];
   const last = Number(seek.max);
   const pad = value => String(value).padStart(2, "0");
+  const timecode = value => "00:00:" + pad(Math.floor(value / fps)) + ":" + pad(value % fps);
+  const shotAt = value => starts.filter(start => value >= start).length - 1;
   let frame = Number(seek.value);
   let shot = pictures.findIndex(image => image.classList.contains("showing"));
   let raf = 0;
@@ -51,10 +56,11 @@
     button.setAttribute("aria-label", label);
   }
 
-  function draw(value) {
+  function draw(value, dissolve = false) {
     frame = Math.max(0, Math.min(last, value));
-    const next = starts.filter(start => frame >= start).length - 1;
+    const next = shotAt(frame);
     if (shot !== next) {
+      timeline.classList.toggle("dissolve", dissolve);
       pictures[shot].classList.remove("showing");
       clips[shot].classList.remove("current");
       shot = next;
@@ -64,14 +70,14 @@
     }
     const seconds = Math.floor(frame / fps);
     const remainder = frame % fps;
-    counter.textContent = "00:00:" + pad(seconds) + ":" + pad(remainder);
+    counter.textContent = timecode(frame);
     seek.value = frame;
     seek.setAttribute("aria-valuetext", names[shot] + ", " + seconds + " seconds, " + remainder + " frames");
     sequence.style.setProperty("--position", (100 * frame / (last + 1)) + "%");
   }
 
-  function cue(value) {
-    draw(value);
+  function cue(value, dissolve = true) {
+    draw(value, dissolve && score.paused && !timeline.classList.contains("wide"));
     if (!score.paused && score.readyState) score.currentTime = frame / fps;
   }
 
@@ -87,6 +93,7 @@
       return;
     }
     status.textContent = "";
+    timeline.classList.remove("dissolve");
     if (frame === last) draw(0);
     if (score.readyState) score.currentTime = frame / fps;
     score.play().catch(error => {
@@ -107,8 +114,42 @@
     state($("#play"), false, "Play timeline");
   });
   score.addEventListener("ended", () => draw(last));
-  seek.addEventListener("input", () => cue(Number(seek.value)));
+
+  let dragging = false;
+  function preview(event) {
+    const bounds = seek.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (event.clientX - bounds.left - 1) / (bounds.width - 2)));
+    const value = Math.round(ratio * last);
+    const index = shotAt(value);
+    if (thumbnail.src !== pictures[index].src) {
+      thumbnail.src = pictures[index].src;
+      previewName.textContent = names[index];
+    }
+    previewTime.textContent = timecode(value);
+    skimmer.style.setProperty("--point", ratio * 100 + "%");
+    skimmer.hidden = false;
+  }
+  function hidePreview() {
+    skimmer.hidden = true;
+    dragging = false;
+  }
+  seek.addEventListener("pointerdown", preview);
+  seek.addEventListener("pointermove", event => {
+    if (!dragging && event.buttons) {
+      dragging = true;
+      timeline.classList.remove("dissolve");
+    }
+    preview(event);
+  });
+  seek.addEventListener("pointerup", event => {
+    dragging = false;
+    if (event.pointerType === "touch") hidePreview();
+  });
+  seek.addEventListener("pointerleave", hidePreview);
+  seek.addEventListener("pointercancel", hidePreview);
+  seek.addEventListener("input", () => cue(Number(seek.value), !dragging));
   seek.addEventListener("keydown", event => {
+    hidePreview();
     if (event.key === " ") {
       event.preventDefault();
       togglePlayback();
@@ -133,6 +174,8 @@
   const expand = $("#expand");
   let previousScroll;
   function setWide(wide) {
+    hidePreview();
+    timeline.classList.remove("dissolve");
     timeline.classList.toggle("wide", wide);
     state(expand, wide, wide ? "Exit full screen" : "Full screen");
     if (wide && !document.fullscreenElement) {
@@ -168,6 +211,7 @@
   document.addEventListener("fullscreenchange", () => setWide(document.fullscreenElement === timeline));
   document.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
+    hidePreview();
     if (nav.classList.contains("open")) {
       setMenu(false);
       menu.focus();

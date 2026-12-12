@@ -81,7 +81,7 @@ button:not(.active) .alternate, button.active .i:first-child { display: none }
   align-items: center;
   padding: calc(var(--header) + 46px) 0 56px;
 }
-.film, .film img, .screen::after {
+.film, .film img, .screen::before, .screen::after {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -93,15 +93,27 @@ button:not(.active) .alternate, button.active .i:first-child { display: none }
 .visor { --focus: 59%; --portrait: 83% }
 .footprint { --focus: 56%; --portrait: 76% }
 .earthrise { --focus: 59%; --portrait: 81% }
-.film img { object-fit: cover; object-position: var(--focus) 38%; visibility: hidden }
-.film img.showing { visibility: visible }
-.screen::after {
+.film img { object-fit: cover; object-position: var(--focus) 38%; visibility: hidden; transition: none }
+.film img.showing { visibility: visible; z-index: 1 }
+.screen::before {
   content: "";
   z-index: -1;
   background:
-    linear-gradient(to bottom, #03080bd9, transparent 24%, transparent 65%, var(--coal) 100%),
-    linear-gradient(90deg, #040b10ee, #071117c7 var(--shade, 35%), transparent 63%);
+    linear-gradient(to bottom, #03080be6, transparent 26%, transparent 62%, var(--coal) 100%),
+    linear-gradient(90deg, #04080bf5, #070b0fda var(--shade, 35%), transparent 65%);
 }
+.screen::after {
+  content: "";
+  z-index: -1;
+  color: #6395af;
+  transition: none;
+  background: radial-gradient(ellipse 65% 57% at 21% 49%, currentColor, transparent);
+  opacity: .26;
+}
+.screen:has(.launch.showing)::after { color: #ff772c }
+.screen:has(.eagle.showing)::after { color: #c9a86c }
+.screen:has(.footprint.showing)::after { color: #92949d }
+.screen:has(.earthrise.showing)::after { color: #368aff }
 @media (min-width: 681px) and (max-width: 1000px) {
   .screen { --shade: 44% }
 }
@@ -194,13 +206,53 @@ button:not(.active) .alternate, button.active .i:first-child { display: none }
   border-radius: 3px 3px 0 0;
   background: var(--orange);
 }
+.skimmer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  --size: min(100%, clamp(174px, 14vw, 224px));
+  --clearance: 76px;
+}
+.skimmer::before {
+  content: "";
+  position: absolute;
+  left: var(--point);
+  top: 15px;
+  transform: translateX(-50%);
+  border: 4px solid transparent;
+  border-top: 5px solid white;
+}
+.skimmer::after {
+  content: "";
+  position: absolute;
+  left: var(--point);
+  top: 19px;
+  bottom: 0;
+  width: 1px;
+  background: #ffffffbf;
+  box-shadow: 0 0 2px #0008;
+}
+.frame-preview {
+  position: absolute;
+  bottom: calc(100% + var(--clearance));
+  left: clamp(0px, var(--point) - var(--size) / 2, 100% - var(--size));
+  width: var(--size);
+  border: 1px solid #e5f2ff80;
+  background: #10171c;
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: 0 10px 30px #020508b3, 0 2px 4px #02050850;
+}
+.frame-preview img { height: auto; width: 100% }
+.frame-preview div { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; font-size: .79rem; font-weight: 600 }
+.frame-preview span:last-child { font: .72rem var(--mono); color: #c8d1d5 }
 #seek { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ew-resize; appearance: none; touch-action: pan-y }
 #seek::-webkit-slider-thumb { appearance: none; width: 2px; height: 100% }
 #seek::-moz-range-thumb { width: 2px; height: 100%; border: 0 }
 .sequence:has(#seek:focus-visible) { outline: 2px solid #ffa17f; outline-offset: 8px }
 .theater.wide { background: #050607; display: flex; flex-direction: column; height: 100svh }
 .wide .screen { padding: 0; min-height: 0; flex: 1 }
-.wide .pitch, .wide .screen::after { display: none }
+.wide .pitch, .wide .screen::before, .wide .screen::after { display: none }
 .wide .film img { object-fit: contain; object-position: center }
 .wide .deck { margin-block: 4px 0; padding-bottom: 25px }
 .wide:not(:fullscreen) { position: fixed; inset: 0; z-index: 10 }
@@ -218,7 +270,7 @@ h3, summary { letter-spacing: -.025em; font-size: clamp(1.12rem, 1.51vw, 1.49rem
 .inline { font-weight: 610; margin-top: 32px; letter-spacing: -.015em }
 .inline .i { width: 18px; height: 18px; color: var(--orange); stroke-width: 2.2 }
 .inline span { font: .8rem var(--mono); color: var(--copy); margin-left: 3px }
-#workflow { align-items: center }
+#workflow, #faq { align-items: center }
 .steps { counter-reset: item; list-style-type: none; padding-left: 44px }
 .steps li { margin-top: 28px; position: relative }
 .steps li::before { counter-increment: item; content: counter(item,decimal-leading-zero); position: absolute; left: -44px; top: 3px; font: 500 .95rem var(--mono); color: var(--orange) }
@@ -364,9 +416,10 @@ dialog video { aspect-ratio: 16/9; width: 100% }
   .github .i:last-child { display: none }
   .theater { --video: clamp(37px, 10vw, 51px); --audio: 30px; --rule: 27px }
   .screen { --photo-height: clamp(255px, 73vw, 355px); min-height: 0; padding: var(--photo-height) 0 33px; align-items: end }
-  .screen::after {
+  .screen::before {
     background: linear-gradient(to bottom, #050a0fe3, transparent 23%, #06091208 32%, #0a0e11d9 55%, var(--coal) 68%);
   }
+  .screen::after { background: radial-gradient(ellipse 100% 42% at 43% 58%, currentColor, transparent); opacity: .2 }
   .film img { height: 69%; object-position: var(--portrait) center }
   .theater:not(.wide) .film :is(.eagle, .footprint) {
     height: calc(var(--photo-height) * 1.15);
@@ -396,6 +449,7 @@ dialog video { aspect-ratio: 16/9; width: 100% }
   .stills { gap: 2px }
   .stills div { border-radius: 3px }
   .playhead { top: 12px }
+  .skimmer { --clearance: 60px }
   .section { padding-block: 56px }
   h2 { font-size: clamp(2.15rem, 8.5vw, 3.2rem) }
   .section p { font-size: 1rem }
@@ -429,6 +483,19 @@ dialog video { aspect-ratio: 16/9; width: 100% }
 }
 @media (prefers-reduced-motion: no-preference) {
   :root { --ease-out: cubic-bezier(.22, .75, .25, 1) }
+  @keyframes dissolve {
+    from { opacity: 0 }
+  }
+  @keyframes settle {
+    from { transform: scale(1.045) }
+  }
+  .dissolve .film img:not(.showing) { transition: visibility 0s .36s }
+  .dissolve .film img.showing {
+    animation: dissolve .36s ease-in-out, settle .78s var(--ease-out);
+    transform-origin: var(--portrait) 45%;
+  }
+  .dissolve .screen::after { transition: color .46s ease }
+  .frame-preview { animation: enter .14s var(--ease-out) }
   details::details-content {
     display: grid;
     grid-template-rows: minmax(0, 0fr);

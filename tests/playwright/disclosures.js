@@ -24,4 +24,16 @@ async page => {
       }
     }
   }
+
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  for (const expanded of [false, true]) {
+    if (expanded) await page.locator("#faq summary").first().click();
+    const [title, list] = await page.locator("#faq > *").evaluateAll(elements =>
+      elements.map(element => element.getBoundingClientRect().toJSON())
+    );
+    const offset = title.top + title.height / 2 - list.top - list.height / 2;
+    if (title.height >= list.height || Math.abs(offset) > 1) {
+      throw new Error(`FAQ heading is not centered (expanded: ${expanded})`);
+    }
+  }
 }

@@ -22,8 +22,8 @@
 
   <link rel="preload" href="./assets/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/visor.webp" as="image">
-  <link rel="stylesheet" href="./styles.css?v=b472ee08">
-  <script src="./site.js" defer></script>
+  <link rel="stylesheet" href="./styles.css?v=6f39aff3">
+  <script src="./site.js?v=1eefb83c" defer></script>
 
   <script type="application/ld+json">
   {
@@ -135,6 +135,12 @@
             </div>
             <div class="wave"></div>
             <div class="playhead"></div>
+            <div class="skimmer" aria-hidden="true" hidden>
+              <div class="frame-preview">
+                <img src="./assets/visor.webp" alt="" width="1920" height="816">
+                <div><span>Visor</span><span>00:00:09:12</span></div>
+              </div>
+            </div>
             <input id="seek" type="range" min="0" max="479" value="228" aria-label="Scrub through First Light" aria-valuetext="9 seconds, 12 frames, Visor">
           </div>
         </div>
