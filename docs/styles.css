@@ -260,14 +260,8 @@ blockquote { text-wrap: pretty; line-height: 1.55; font-size: 1.04rem; overflow-
 .copy .i { height: 16px; width: 16px }
 
 #install { background: #e9efef; color: #0f191e; --copy: #3e525a; --line: #bacaca; --orange: #b03b10; color-scheme: light }
-.intro { align-items: start }
+.intro { align-items: center }
 .intro p { margin-top: 0 }
-@media (min-width: 901px) {
-  .intro > * { text-box: trim-start cap alphabetic }
-  @supports not (text-box: trim-start cap alphabetic) {
-    .intro p { margin-top: clamp(0px, .7vw - .45rem, .35rem) }
-  }
-}
 .setup { border-block: 1px solid var(--line); padding-block: clamp(36px, 4.3vw, 68px); margin-top: 44px; grid-template-columns: 4fr 7fr }
 .tabs a { font-size: 1.25rem; padding: 20px 0; font-weight: 550; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); color: var(--copy); letter-spacing: -.03em }
 .tabs a:first-child { padding-top: 0 }
