@@ -2,12 +2,16 @@
 
 ## 2.1.0 (2026-12-12)
 
-- Speed up batches of trims, splits, clip removals, gap insertions and range cuts on long timelines, including cuts proposed by silence detection.
-- Keep interleaved playlist extensions in place when editing nearby clips and preserve custom metadata on gaps.
-- Reduce the wait for the tool catalog and the first `shotcut_status` check. Skip unnecessary executable searches when a configured path or a bundled program is available.
-- Show the connected server version in `--check-client` and report a failed shutdown even when the tool catalog loaded successfully.
-- Reject non-finite numbers before running tools and continue processing the next MCP message.
-- Link the packaged README to the installation and migration guides for the matching release.
+### Changed
+
+- Speed up batches of trims, splits, clip removals, gap insertions and range cuts on long timelines, including cuts proposed by `plan_silence_cuts`.
+- Return the MCP tool catalog and the first `shotcut_status` result faster.
+
+### Fixed
+
+- Preserve custom playlist elements and gap metadata when editing nearby clips.
+- Reject non-finite numbers before running a tool and continue processing the next MCP request.
+- Show the connected server version in `--check-client` and report a failed shutdown even when the MCP tool catalog loaded successfully.
 
 ## 2.0.0 (2026-12-11)
 
@@ -52,7 +56,6 @@ If you use Shotcut MCP through an AI assistant, update Shotcut MCP and reconnect
 
 - Paginate large `tools/list` responses. Oversized plans and validations can return a summary with `result_truncated=true`.
 - Limit `create_project` to 500 initial tracks and clips combined.
-- Distribute reproducible MCPB bundles. The uncompressed bundles are larger to download.
 
 ## 1.7.0 (2026-11-28)
 
@@ -302,7 +305,7 @@ If you use Shotcut MCP through an AI assistant, update Shotcut MCP and reconnect
 
 ### Changed
 
-- Use English for tool responses and documentation.
+- Use English for tool responses.
 
 ### Fixed
 
