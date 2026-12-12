@@ -2,16 +2,20 @@
 
 ## 2.1.0 (2026-12-12)
 
+### Added
+
+- Check which version of Shotcut MCP your client launches. The `--check-client` report now includes `server_version`.
+
 ### Changed
 
-- Speed up batches of trims, splits, clip removals, gap insertions and range cuts on long timelines, including cuts proposed by `plan_silence_cuts`.
-- Return the MCP tool catalog and the first `shotcut_status` result faster.
+- Speed up batch edits on long timelines, including trims, splits, clip removals, gap insertions and cuts proposed by `plan_silence_cuts`.
+- Reduce the wait for `tools/list` and the first `shotcut_status` response.
 
 ### Fixed
 
 - Preserve custom playlist elements and gap metadata when editing nearby clips.
 - Reject non-finite numbers before running a tool and continue processing the next MCP request.
-- Show the connected server version in `--check-client` and report a failed shutdown even when the MCP tool catalog loaded successfully.
+- Report a failed connection check if the server exits with an error after returning the tool catalog.
 
 ## 2.0.0 (2026-12-11)
 
