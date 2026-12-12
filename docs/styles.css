@@ -244,9 +244,8 @@ h3, summary { letter-spacing: -.025em; font-size: clamp(1.12rem, 1.51vw, 1.49rem
 figcaption { display: flex; gap: 10px; justify-content: space-between; align-items: center; margin-top: 22px }
 figcaption b { font-size: 1.3rem; letter-spacing: -.03em }
 figcaption span { color: var(--copy); font: .8rem var(--mono) }
-.original p, .example-copy .credit { font-size: .92rem; margin-top: 5px }
+.original p { font-size: .92rem; margin-top: 5px }
 .example-copy p { margin-top: 22px }
-.example-copy .credit { max-width: 44ch; margin-top: 14px }
 details { border-bottom: 1px solid var(--line) }
 summary { cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 18px; list-style: none; padding: 24px 0 }
 summary::-webkit-details-marker { display: none }
@@ -412,7 +411,7 @@ dialog video { aspect-ratio: 16/9; width: 100% }
   .steps li::before { left: -34px; font-size: .8rem }
   #workflow .inline { margin-left: 34px }
   figcaption span { font-size: .68rem }
-  .example-copy .credit, .original p { font-size: .88rem }
+  .original p { font-size: .88rem }
   .prompt { flex-wrap: wrap; padding: 16px }
   .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 8px }
   .tabs a { font-size: .96rem }
