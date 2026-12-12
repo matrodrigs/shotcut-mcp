@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from shotcut_mcp.errors import ToolError
 from shotcut_mcp.project import (
+    ProjectDocument,
     create_project,
     edit_project,
     inspect_project,
@@ -300,6 +301,35 @@ class TimelineEditsTests(unittest.TestCase):
         self.assertEqual(state["resources"], [])
         self.assertEqual(state["duration_frames"], 30)
 
+    def test_trim_preserves_interleaved_playlist_extensions(self) -> None:
+        self.edit(color(), color())
+        xml = ET.parse(self.path)
+        playlist = xml.find("playlist[@id='playlist_v1']")
+        first, second = playlist.findall("entry")
+        extension = ET.Element("extension", {"id": "editor_data"})
+        playlist.insert(list(playlist).index(second), extension)
+        ET.SubElement(playlist, "blank", {"length": "3", "id": "first_gap"})
+        ET.SubElement(playlist, "blank", {"length": "5", "id": "gap", "custom": "keep"})
+        xml.write(self.path)
+
+        self.plan_and_save(dict(op="trim_item", track="V1", item_index=1, out_frame=15))
+        saved = ET.parse(self.path).find("playlist[@id='playlist_v1']")
+        self.assertEqual(saved.find("blank[@id='gap']").get("custom"), "keep")
+        self.assertEqual(
+            [
+                (node.tag, node.get("id"), node.get("producer"))
+                for node in saved
+                if node.tag != "property"
+            ],
+            [
+                ("entry", None, first.get("producer")),
+                ("extension", "editor_data", None),
+                ("entry", None, second.get("producer")),
+                ("blank", "first_gap", None),
+                ("blank", "gap", None),
+            ],
+        )
+
     def test_non_ripple_absolute_trim_compensates_both_edges(self) -> None:
         self.edit(color(), color())
         trim = dict(op="trim_item", track="V1", item_index=0, ripple=False)
@@ -311,6 +341,181 @@ class TimelineEditsTests(unittest.TestCase):
         state = self.edit(dict(trim, item_index=1, in_frame=0, out_frame=29))
         self.assertEqual(
             [i["duration_frames"] for i in state["tracks"][0]["items"]], [30, 30]
+        )
+
+    def test_splices_keep_extensions_and_cloned_ids_on_their_clips(self) -> None:
+        self.edit(color(), color(), color())
+        xml = ET.parse(self.path)
+        playlist = xml.find("playlist[@id='playlist_v1']")
+        first, second, _ = playlist.findall("entry")
+        playlist.insert(
+            list(playlist).index(second), ET.Element("extension", id="keep")
+        )
+        ET.SubElement(second, "metadata", id="source")
+        xml.write(self.path)
+
+        self.edit(
+            dict(op="split_item", track="V1", item_index=1, offset_frame=15),
+            dict(op="remove_item", track="V1", item_index=3, ripple=True),
+            dict(op="insert_gap", position_frame=35, duration_frames=8),
+            dict(op="remove_range", position_frame=36, duration_frames=4),
+        )
+        reopened = self.inspect()
+        self.assertEqual(
+            [i["duration_frames"] for i in reopened["tracks"][0]["items"]],
+            [30, 5, 4, 10, 15],
+        )
+        saved = ET.parse(self.path).find("playlist[@id='playlist_v1']")
+        self.assertEqual(
+            [node.tag for node in saved if node.tag != "property"],
+            ["entry", "extension", "entry", "blank", "entry", "entry"],
+        )
+        self.assertEqual(saved.find("entry").get("producer"), first.get("producer"))
+        self.assertEqual(saved.find("extension").get("id"), "keep")
+        self.assertEqual(len({n.get("id") for n in saved.iter("metadata")}), 3)
+
+    def test_trim_merges_plain_gaps_across_comments_before_the_next_selector(
+        self,
+    ) -> None:
+        self.edit(color(), color(40))
+        xml = ET.parse(self.path)
+        playlist = xml.find("playlist[@id='playlist_v1']")
+        first = list(playlist).index(playlist.find("entry"))
+        playlist[first:first] = [
+            ET.Element("blank", length="3"),
+            ET.Comment("preserve"),
+            ET.Element("extension", id="editor"),
+            ET.Element("blank", length="5"),
+        ]
+        xml.write(self.path)
+        self.edit(
+            dict(op="trim_item", track="V1", item_index=2, out_frame=28),
+            dict(op="remove_item", track="V1", item_index=2, ripple=True),
+        )
+        self.assertEqual(
+            [i["duration_frames"] for i in self.inspect()["tracks"][0]["items"]],
+            [8, 29],
+        )
+        self.assertIn(b"<!--preserve-->", self.path.read_bytes())
+        self.assertIsNotNone(ET.parse(self.path).find(".//extension[@id='editor']"))
+
+    def test_empty_track_keeps_one_frame_of_background(self) -> None:
+        self.edit(color())
+        document = ProjectDocument.load(self.path)
+        document.apply_operation(
+            dict(op="remove_item", track="V1", item_index=0, ripple=True)
+        )
+        self.assertEqual(document.timeline_duration(), 0)
+        root = ET.fromstring(document.to_bytes())
+        length = root.find("producer[@id='black']/property[@name='length']")
+        self.assertEqual(length.text, "1")
+
+    def test_extending_an_annotated_gap_keeps_its_metadata_and_index(self) -> None:
+        self.edit(color(), color(40))
+        xml = ET.parse(self.path)
+        playlist = xml.find("playlist[@id='playlist_v1']")
+        first = list(playlist).index(playlist.find("entry"))
+        playlist.insert(first, ET.Element("blank", length="3", id="oldgap"))
+        for position in (0, 3):
+            with self.subTest(position=position):
+                xml.write(self.path)
+                self.edit(
+                    dict(op="insert_gap", position_frame=position, duration_frames=5),
+                    dict(op="remove_item", track="V1", item_index=2, ripple=True),
+                )
+                items = self.inspect()["tracks"][0]["items"]
+                self.assertEqual([i["duration_frames"] for i in items], [8, 30])
+                gap = ET.parse(self.path).find(".//blank[@id='oldgap']")
+                self.assertEqual(gap.get("length"), "8")
+
+    def test_mixed_edits_keep_intermediate_durations_and_empty_tracks(self) -> None:
+        self.edit(
+            color(20), color(10), dict(op="add_track", kind="video"), color(12, "V2")
+        )
+        document = ProjectDocument.load(self.path)
+        for operation, duration in [
+            (color(5), 35),
+            (dict(op="insert_gap", position_frame=28, duration_frames=4), 39),
+            (dict(op="remove_range", position_frame=10, duration_frames=23), 16),
+            (dict(op="remove_item", track="V1", item_index=0, ripple=True), 10),
+            (dict(op="remove_range", position_frame=1, duration_frames=10), 1),
+            (dict(op="remove_item", track="V1", item_index=0), 1),
+            (color(9), 9),
+            (dict(op="insert_gap", position_frame=7, duration_frames=3), 12),
+        ]:
+            with self.subTest(operation=operation):
+                document.apply_operation(operation)
+                self.assertEqual(int(document.main_tractor().get("out")), duration - 1)
+                self.assertEqual(document.timeline_duration(), duration)
+
+    def test_trim_rechecks_tracks_with_an_implicit_producer_end(self) -> None:
+        state = self.edit(
+            color(), dict(op="add_track", name="V2", kind="video"), color(track="V2")
+        )
+        xml = ET.parse(self.path)
+        track_id = state["tracks"][1]["track_id"]
+        entry = xml.find(f"playlist[@id='{track_id}']/entry")
+        entry.set("producer", "black")
+        entry.attrib.pop("out")
+        xml.write(self.path)
+        self.edit(
+            color(),
+            dict(op="trim_item", track="V1", item_index=1, out_frame=19),
+            dict(op="trim_item", track="V2", item_index=0, out_frame=55),
+        )
+        self.assertEqual(self.inspect()["duration_frames"], 56)
+
+    def test_trim_and_append_follow_the_longest_track_in_a_batch(self) -> None:
+        self.edit(
+            color(40),
+            dict(op="add_track", name="V2", kind="video"),
+            color(35, track="V2"),
+        )
+        document = ProjectDocument.load(self.path)
+        trim = dict(op="trim_item", item_index=0, edge="end")
+        for operation, expected in (
+            (dict(trim, track="V1", delta=-10), 35),
+            (dict(trim, track="V2", delta=-10), 30),
+            (color(12, track="V2"), 37),
+            (dict(trim, track="V1", delta=8), 38),
+            (dict(op="split_item", track="V1", item_index=0, offset_frame=10), 38),
+            (dict(trim, track="V1", item_index=1, delta=-5), 37),
+            (color(10), 43),
+        ):
+            with self.subTest(operation=operation):
+                document.apply_operation(operation)
+                root = ET.fromstring(document.to_bytes())
+                for selector in (
+                    "tractor[@id='tractor0']",
+                    "producer[@id='black']",
+                    "playlist[@id='background']/entry",
+                ):
+                    self.assertEqual(int(root.find(selector).get("out")), expected - 1)
+        self.path.write_bytes(document.to_bytes())
+        self.assertEqual(self.inspect()["duration_frames"], 43)
+
+    def test_trim_shifts_markers_from_the_original_start_after_consecutive_gaps(
+        self,
+    ) -> None:
+        self.edit(color(), dict(op="add_marker", start_frame=10))
+        xml = ET.parse(self.path)
+        playlist = xml.find("playlist[@id='playlist_v1']")
+        start = list(playlist).index(playlist.find("entry"))
+        playlist.insert(start, ET.Element("blank", {"length": "3"}))
+        playlist.insert(start + 1, ET.Element("blank", {"length": "5"}))
+        xml.write(self.path)
+        _, state = self.plan_and_save(
+            dict(
+                op="trim_item",
+                track="V1",
+                item_index=2,
+                in_frame=4,
+                ripple_markers=True,
+            )
+        )
+        self.assertEqual(state["markers"][0]["start_frame"], 8)
+        self.assertEqual(
+            [item["duration_frames"] for item in state["tracks"][0]["items"]], [8, 26]
         )
 
     def test_ripple_trim_respects_the_target_lock_and_marker_intervals(self) -> None:

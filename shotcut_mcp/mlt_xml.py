@@ -1,4 +1,4 @@
-"""Shared decoding helpers for MLT XML primitive values."""
+"""Shared MLT XML properties, time decoding and resource references."""
 
 from __future__ import annotations
 
@@ -127,6 +127,26 @@ def property_value(element: ET.Element, name: str) -> str | None:
         if prop.get("name") == name:
             return prop.text or ""
     return None
+
+
+def set_property(element: ET.Element, name: str, value: object) -> None:
+    for prop in element.findall("property"):
+        if prop.get("name") == name:
+            prop.text = str(value)
+            return
+    prop = ET.Element("property", {"name": name})
+    prop.text = str(value)
+    first_non_property = next(
+        (index for index, child in enumerate(element) if child.tag != "property"),
+        len(element),
+    )
+    element.insert(first_non_property, prop)
+
+
+def remove_property(element: ET.Element, name: str) -> None:
+    for prop in list(element.findall("property")):
+        if prop.get("name") == name:
+            element.remove(prop)
 
 
 def properties(element: ET.Element) -> dict[str, str]:

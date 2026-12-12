@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 
 from . import render
+from .edit_values import boolean as _boolean
+from .edit_values import integer as _int
 from .errors import ConflictError, RequestCancelled, ToolError
 from .missing_media import MediaProbeError, diagnose_missing_resources
 from .platform import (
@@ -39,8 +41,6 @@ from .project_document import (
     SEQUENCE_TAGS,
     EditOperationContract,
     TrackRef,
-    _boolean,
-    _int,
     project_revision,
 )
 from .project_document import (

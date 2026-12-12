@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import itertools
 import math
 import os
 import re
@@ -13,28 +12,40 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from types import MappingProxyType
-from typing import SupportsFloat, SupportsIndex, TypeVar
+from typing import TypeVar
 
-from . import MLT_VERSION, SHOTCUT_VERSION, subtitles
+from . import (
+    MLT_VERSION,
+    SHOTCUT_VERSION,
+    clip_animation,
+    clip_speed,
+    filters,
+    markers,
+    producers,
+    subtitles,
+    track_layout,
+    transitions,
+)
+from .clip_trim import plan_trim
+from .edit_values import boolean as _boolean
+from .edit_values import integer as _int
+from .edit_values import number as _number
 from .errors import ToolError
-from .media import ProbePayload, media_duration, probe_media_raw, shotcut_file_hash
-from .mlt_xml import (
-    clock_to_frames as _clock_to_frames,
-)
-from .mlt_xml import (
-    properties as _properties,
-)
-from .mlt_xml import (
-    property_value as _property,
-)
-from .mlt_xml import resource_references
+from .media import probe_media_raw
+from .mlt_xml import clock_to_frames as _clock_to_frames
+from .mlt_xml import property_value as _property
+from .mlt_xml import remove_property as _remove_property
+from .mlt_xml import set_property as _set_property
+from .playlist import SEQUENCE_TAGS as SEQUENCE_TAGS
+from .playlist import locate_cut, plain_blank, write_sequence
 from .protocol import is_array, is_object
+from .track_layout import BACKGROUND_ID as BACKGROUND_ID
+from .track_layout import MAIN_BIN_IDS as MAIN_BIN_IDS
+from .track_layout import TrackRef as TrackRef
 
-SEQUENCE_TAGS = {"entry", "blank"}
-BACKGROUND_ID = "background"
-MAIN_BIN_IDS = {"main_bin", "main bin"}
 DocumentT = TypeVar("DocumentT", bound="ProjectDocument")
 OperationHandler = Callable[["ProjectDocument", dict[str, object]], dict[str, object]]
 OperationHandlerT = TypeVar("OperationHandlerT", bound=OperationHandler)
@@ -129,232 +140,7 @@ def project_revision(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _set_property(element: ET.Element, name: str, value: object) -> None:
-    for prop in element.findall("property"):
-        if prop.get("name") == name:
-            prop.text = str(value)
-            return
-    prop = ET.Element("property", {"name": name})
-    prop.text = str(value)
-    first_non_property = next(
-        (index for index, child in enumerate(element) if child.tag != "property"),
-        len(element),
-    )
-    element.insert(first_non_property, prop)
-
-
-def _remove_property(element: ET.Element, name: str) -> None:
-    for prop in list(element.findall("property")):
-        if prop.get("name") == name:
-            element.remove(prop)
-
-
-def _int(value: object, label: str, minimum: int | None = None) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ToolError(f"{label} must be an integer.")
-    if minimum is not None and value < minimum:
-        raise ToolError(f"{label} must be at least {minimum}.")
-    return value
-
-
-def _number(value: object, label: str, minimum: float | None = None) -> float:
-    if isinstance(value, bool) or not isinstance(
-        value, (str, bytes, bytearray, SupportsFloat, SupportsIndex)
-    ):
-        raise ToolError(f"{label} must be numeric.")
-    try:
-        result = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ToolError(f"{label} must be numeric.") from exc
-    if not math.isfinite(result) or (minimum is not None and result < minimum):
-        raise ToolError(f"{label} must be at least {minimum}.")
-    return result
-
-
-def _media_path(value: str) -> Path:
-    path = Path(value)
-    return path if path.is_absolute() else path.expanduser().resolve()
-
-
-@dataclass(frozen=True)
-class _AnimationPoint:
-    frame: int
-    transform: tuple[float, float, float, float] | None = None
-    opacity: float | None = None
-    volume_db: float | None = None
-
-
-@dataclass(frozen=True)
-class _ClipAnimation:
-    points: tuple[_AnimationPoint, ...]
-    has_transform: bool
-    has_opacity: bool
-    has_volume: bool
-
-
-def _parse_clip_animation(raw_keyframes: object, duration: int) -> _ClipAnimation:
-    """Validate creative keyframes independently from their MLT encoding."""
-
-    if not is_array(raw_keyframes) or not 1 <= len(raw_keyframes) <= 64:
-        raise ToolError("keyframes must contain between 1 and 64 points.")
-    transform_fields = ("center_x", "center_y", "scale", "rotation_degrees")
-    object_points = [point for point in raw_keyframes if is_object(point)]
-    has_transform = any(
-        any(field in point for field in transform_fields) for point in object_points
-    )
-    has_opacity = any("opacity" in point for point in object_points)
-    has_volume = any("volume_db" in point for point in object_points)
-    if not any((has_transform, has_opacity, has_volume)):
-        raise ToolError(
-            "keyframes must animate transform, opacity, volume_db, or a combination."
-        )
-
-    points: list[_AnimationPoint] = []
-    for index, raw in enumerate(raw_keyframes):
-        if not is_object(raw):
-            raise ToolError(f"keyframes[{index}] must be an object.")
-        frame = _int(raw.get("frame"), f"keyframes[{index}].frame", 0)
-        if points and frame <= points[-1].frame:
-            raise ToolError("Animation keyframe frames must be strictly increasing.")
-        if frame >= duration:
-            raise ToolError(
-                f"Animation keyframes must be within the clip duration ({duration} frames)."
-            )
-        if has_transform and not all(field in raw for field in transform_fields):
-            raise ToolError(
-                "Every transform keyframe requires center_x, center_y, scale, "
-                "and rotation_degrees."
-            )
-        if has_opacity and "opacity" not in raw:
-            raise ToolError("Every keyframe requires opacity when opacity is animated.")
-        if has_volume and "volume_db" not in raw:
-            raise ToolError(
-                "Every keyframe requires volume_db when volume is animated."
-            )
-
-        transform: tuple[float, float, float, float] | None = None
-        if has_transform:
-            center_x = _number(raw.get("center_x"), f"keyframes[{index}].center_x")
-            center_y = _number(raw.get("center_y"), f"keyframes[{index}].center_y")
-            scale = _number(raw.get("scale"), f"keyframes[{index}].scale")
-            rotation = _number(
-                raw.get("rotation_degrees"),
-                f"keyframes[{index}].rotation_degrees",
-            )
-            if not -10 <= center_x <= 10 or not -10 <= center_y <= 10:
-                raise ToolError("center_x and center_y must be between -10 and 10.")
-            if not 0.01 <= scale <= 20:
-                raise ToolError("scale must be between 0.01 and 20.")
-            if not -3600 <= rotation <= 3600:
-                raise ToolError("rotation_degrees must be between -3600 and 3600.")
-            transform = (center_x, center_y, scale, rotation)
-
-        opacity: float | None = None
-        if has_opacity:
-            opacity = _number(raw.get("opacity"), f"keyframes[{index}].opacity")
-            if not 0 <= opacity <= 1:
-                raise ToolError("opacity must be between 0 and 1.")
-
-        volume_db: float | None = None
-        if has_volume:
-            volume_db = _number(raw.get("volume_db"), f"keyframes[{index}].volume_db")
-            if not -70 <= volume_db <= 24:
-                raise ToolError("volume_db must be between -70 and 24.")
-
-        points.append(
-            _AnimationPoint(
-                frame=frame,
-                transform=transform,
-                opacity=opacity,
-                volume_db=volume_db,
-            )
-        )
-    if points[0].frame != 0:
-        raise ToolError("The first animation keyframe must be at frame 0.")
-    return _ClipAnimation(
-        points=tuple(points),
-        has_transform=has_transform,
-        has_opacity=has_opacity,
-        has_volume=has_volume,
-    )
-
-
-def _boolean(value: object, label: str) -> bool:
-    if not isinstance(value, bool):
-        raise ToolError(f"{label} must be a boolean.")
-    return value
-
-
-def _media_producer_service(
-    payload: ProbePayload, duration_seconds: float | None
-) -> str:
-    if duration_seconds is not None:
-        return "avformat-novalidate"
-    streams = payload.get("streams")
-    if is_array(streams) and any(
-        is_object(stream) and stream.get("codec_type") == "video" for stream in streams
-    ):
-        return "qimage"
-    raise ToolError("Media has no duration or still-image video stream.")
-
-
-def _frames_to_clock(frames: int, fps: float) -> str:
-    total_ms = round(frames * 1000 / fps)
-    hours, remainder = divmod(total_ms, 3_600_000)
-    minutes, remainder = divmod(remainder, 60_000)
-    seconds, milliseconds = divmod(remainder, 1000)
-    return f"{hours:02d}:{minutes:02d}:{seconds:02d}.{milliseconds:03d}"
-
-
-def _frames_covering_seconds(seconds: float, fps: float) -> int:
-    frames = seconds * fps
-    nearest = round(frames)
-    # FFprobe prints durations to microsecond precision, including exact frame boundaries.
-    if round(nearest / fps, 6) == seconds:
-        return nearest
-    return math.ceil(frames)
-
-
 MAX_OPERATIONS = 500
-
-_TRACK_HIDE_MODES = ("", "video", "audio", "both")
-
-
-@dataclass
-class TrackRef:
-    xml_index: int
-    element: ET.Element
-    playlist: ET.Element
-    kind: str
-    name: str
-
-    @property
-    def id(self) -> str:
-        return self.playlist.get("id", "")
-
-    def properties(self) -> dict[str, str]:
-        result = _properties(self.playlist)
-        mode = self.element.get("hide")
-        if mode in _TRACK_HIDE_MODES[1:]:
-            result["hide"] = str(_TRACK_HIDE_MODES.index(mode))
-        return result
-
-    def update_visibility(self, operation: dict[str, object]) -> None:
-        if "hidden" not in operation and "muted" not in operation:
-            return
-        current = self.properties().get("hide", "0")
-        if current not in {"0", "1", "2", "3"}:
-            raise ToolError(f"Unrecognized track visibility value: {current}")
-        hide = int(current)
-        for field, bit in (("hidden", 1), ("muted", 2)):
-            if field in operation:
-                enabled = _boolean(operation[field], field)
-                hide = (hide | bit) if enabled else (hide & ~bit)
-        _set_property(self.playlist, "hide", hide)
-        if hide:
-            self.element.set("hide", _TRACK_HIDE_MODES[hide])
-        else:
-            self.element.attrib.pop("hide", None)
 
 
 class ProjectDocument:
@@ -381,7 +167,7 @@ class ProjectDocument:
         self.revision = project_revision(source)
         self._id_cache: dict[str, ET.Element] | None = None
         self._fps: float | None = None
-        self._append_durations: dict[ET.Element, int] = {}
+        self._track_durations: dict[ET.Element, int] = {}
         self._item_refs: dict[str, ET.Element] = {}
         self._item_refs_prepared = False
 
@@ -448,24 +234,8 @@ class ProjectDocument:
                 "colorspace": "709" if height >= 720 else "601",
             },
         )
-        background_producer = ET.SubElement(
-            root, "producer", {"id": "black", "in": "0", "out": "0"}
-        )
-        for name, value in (
-            ("length", "1"),
-            ("eof", "pause"),
-            ("resource", "0"),
-            ("mlt_service", "color"),
-            ("mlt_image_format", "rgba"),
-            ("set.test_audio", "0"),
-        ):
-            _set_property(background_producer, name, value)
-        background = ET.SubElement(root, "playlist", {"id": BACKGROUND_ID})
-        ET.SubElement(background, "entry", {"producer": "black", "in": "0", "out": "0"})
-        video = ET.SubElement(root, "playlist", {"id": "playlist_v1"})
-        _set_property(video, "shotcut:video", 1)
-        _set_property(video, "shotcut:name", "V1")
-        ET.SubElement(video, "blank", {"length": "1"})
+        root.extend(producers.background("black", BACKGROUND_ID, 1))
+        root.append(track_layout.empty_playlist("playlist_v1", "video", "V1"))
         main = ET.SubElement(root, "tractor", {"id": "tractor0", "in": "0", "out": "0"})
         _set_property(main, "shotcut", 1)
         _set_property(main, "shotcut:projectAudioChannels", 2)
@@ -481,7 +251,7 @@ class ProjectDocument:
 
     def invalidate(self) -> None:
         self._id_cache = None
-        self._append_durations.clear()
+        self._track_durations.clear()
 
     def _register_ids(self, root: ET.Element, mapping: dict[str, ET.Element]) -> None:
         for element in root.iter():
@@ -582,30 +352,9 @@ class ProjectDocument:
         return multitrack if multitrack is not None else tractor
 
     def tracks(self, include_special: bool = False) -> list[TrackRef]:
-        refs: list[TrackRef] = []
-        for xml_index, track in enumerate(self.track_container().findall("track")):
-            playlist = self.id_map().get(track.get("producer", ""))
-            if playlist is None or playlist.tag != "playlist":
-                continue
-            playlist_id = playlist.get("id", "")
-            if not include_special and playlist_id in {BACKGROUND_ID, *MAIN_BIN_IDS}:
-                continue
-            props = _properties(playlist)
-            kind = "audio" if props.get("shotcut:audio") == "1" else "video"
-            if props.get("shotcut:video") != "1" and props.get("shotcut:audio") != "1":
-                kind = "unknown"
-            refs.append(
-                TrackRef(
-                    xml_index=xml_index,
-                    element=track,
-                    playlist=playlist,
-                    kind=kind,
-                    name=props.get("shotcut:name")
-                    or playlist_id
-                    or f"Track {xml_index}",
-                )
-            )
-        return refs
+        return track_layout.read(
+            self.track_container(), self.id_map(), include_special=include_special
+        )
 
     def item_reference(self, track: TrackRef, item_index: int, item: ET.Element) -> str:
         """Return an opaque occurrence identity scoped to this project revision."""
@@ -799,13 +548,12 @@ class ProjectDocument:
     def find_track(self, selector: object) -> TrackRef:
         if not isinstance(selector, str) or not selector.strip():
             raise ToolError("track must be a track name or id.")
-        matches = [
-            track for track in self.tracks() if selector in {track.id, track.name}
-        ]
+        tracks = self.tracks()
+        matches = [track for track in tracks if selector in {track.id, track.name}]
         if len(matches) != 1:
             raise ToolError(
                 f"Track {selector!r} was not found uniquely. Options: "
-                + ", ".join(f"{track.name} ({track.id})" for track in self.tracks())
+                + ", ".join(f"{track.name} ({track.id})" for track in tracks)
             )
         return matches[0]
 
@@ -941,47 +689,55 @@ class ProjectDocument:
         return [child for child in playlist if child.tag in SEQUENCE_TAGS]
 
     def replace_sequence(
-        self, playlist: ET.Element, sequence: list[ET.Element]
+        self,
+        playlist: ET.Element,
+        sequence: list[ET.Element],
+        *,
+        duration_change: int | None = None,
     ) -> None:
-        indices = [
-            index for index, child in enumerate(playlist) if child.tag in SEQUENCE_TAGS
-        ]
-        insertion_index = indices[0] if indices else len(playlist)
-        for child in list(playlist):
-            if child.tag in SEQUENCE_TAGS:
-                playlist.remove(child)
-        for offset, child in enumerate(sequence):
-            playlist.insert(insertion_index + offset, child)
-        self.invalidate()
+        write_sequence(playlist, sequence)
+        self._id_cache = None
+        if duration_change is None:
+            self._track_durations.clear()
+        elif self._track_durations:
+            if self._technical_blank(sequence):
+                self._track_durations[playlist] = 0
+            else:
+                self._track_durations[playlist] += duration_change
 
     def remove_unreferenced_services(self, service_ids: set[str]) -> None:
-        removed = False
-        for service_id in service_ids:
-            if not service_id or self.root.get("producer") == service_id:
-                continue
-            if any(
-                element.get("producer") == service_id for element in self.root.iter()
-            ):
-                continue
-            service = self.id_map().get(service_id)
-            if service is None or service not in list(self.root):
-                continue
-            if service.tag not in {"producer", "chain", "tractor"}:
-                continue
-            self.root.remove(service)
-            removed = True
+        candidates = service_ids - {""}
+        if not candidates:
+            return
+        for node in self.root.iter():
+            candidates.discard(node.get("producer", ""))
+            if not candidates:
+                return
+        removed = {
+            node
+            for node in self.root
+            if node.tag in {"producer", "chain", "tractor"}
+            and node.get("id") in candidates
+        }
         if removed:
-            self.invalidate()
+            self.root[:] = [node for node in self.root if node not in removed]
+            self._id_cache = None
 
     def consolidate_blanks(self, sequence: list[ET.Element]) -> list[ET.Element]:
+        if not sequence:
+            return [ET.Element("blank", {"length": "1"})]
         result: list[ET.Element] = []
         for item in sequence:
-            duration = self.item_duration(item)
-            if item.tag == "blank" and result and result[-1].tag == "blank":
-                result[-1].set("length", str(self.item_duration(result[-1]) + duration))
-            else:
-                result.append(item)
-        return result or [ET.Element("blank", {"length": "1"})]
+            if result and item.tag == result[-1].tag == "blank":
+                previous = result[-1]
+                discard_item = plain_blank(item)
+                if discard_item or plain_blank(previous):
+                    duration = self.item_duration(previous) + self.item_duration(item)
+                    result[-1] = previous if discard_item else item
+                    result[-1].set("length", str(duration))
+                    continue
+            result.append(item)
+        return result
 
     def is_transition(self, entry: ET.Element) -> bool:
         if entry.tag != "entry":
@@ -1001,36 +757,83 @@ class ProjectDocument:
         ):
             raise ToolError("Remove the adjacent transition before changing this cut.")
 
-    def split_sequence_at(self, sequence: list[ET.Element], frame: int) -> int:
+    def split_sequence_at(
+        self,
+        sequence: list[ET.Element],
+        frame: int,
+        total: int | None = None,
+        *,
+        start_index: int = 0,
+        start_frame: int = 0,
+    ) -> int:
         if frame < 0:
             raise ToolError("The position must be zero or positive.")
-        cursor = 0
-        for index, item in enumerate(sequence):
-            duration = self.item_duration(item)
-            if frame == cursor:
-                return index
-            if cursor < frame < cursor + duration:
-                if self.is_transition(item):
-                    raise ToolError("Cannot split inside a transition.")
-                offset = frame - cursor
-                left = item
-                right = self.clone_service(item)
-                if item.tag == "blank":
-                    left.set("length", str(offset))
-                    right.set("length", str(duration - offset))
-                else:
-                    source_in = _clock_to_frames(item.get("in"), self.fps) or 0
-                    left.set("in", str(source_in))
-                    left.set("out", str(source_in + offset - 1))
-                    right.set("in", str(source_in + offset))
-                    right.set("out", str(source_in + duration - 1))
-                sequence[index : index + 1] = [left, right]
-                return index + 1
-            cursor += duration
-        if frame == cursor:
-            return len(sequence)
-        sequence.append(ET.Element("blank", {"length": str(frame - cursor)}))
-        return len(sequence)
+        if total is None:
+            total = sum(self.item_duration(item) for item in sequence)
+        index, offset = locate_cut(
+            sequence,
+            frame,
+            total,
+            self.item_duration,
+            start_index=start_index,
+            start_frame=start_frame,
+        )
+        if not offset:
+            return index
+        if index == len(sequence):
+            sequence.append(ET.Element("blank", {"length": str(offset)}))
+            return index + 1
+        left = sequence[index]
+        if self.is_transition(left):
+            raise ToolError("Cannot split inside a transition.")
+        duration = self.item_duration(left)
+        right = self.clone_service(left)
+        if left.tag == "blank":
+            left.set("length", str(offset))
+            right.set("length", str(duration - offset))
+        else:
+            source_in = self._time(left.get("in")) or 0
+            left.set("in", str(source_in))
+            left.set("out", str(source_in + offset - 1))
+            right.set("in", str(source_in + offset))
+            right.set("out", str(source_in + duration - 1))
+        sequence.insert(index + 1, right)
+        return index + 1
+
+    def _splice_frames(
+        self,
+        playlist: ET.Element,
+        sequence: list[ET.Element],
+        total: int,
+        position: int,
+        remove: int,
+        replacement: ET.Element | None,
+    ) -> set[str]:
+        start = self.split_sequence_at(sequence, position, total)
+        end = start
+        if remove:
+            end = self.split_sequence_at(
+                sequence,
+                position + remove,
+                max(total, position),
+                start_index=start,
+                start_frame=position,
+            )
+        self._check_splice(sequence, start, end)
+        removed = {
+            node.get("producer", "")
+            for node in sequence[start:end]
+            if node.tag == "entry"
+        }
+        sequence[start:end] = [replacement] if replacement is not None else []
+        added = self.item_duration(replacement) if replacement is not None else 0
+        length = max(total - remove, position) + added
+        self.replace_sequence(
+            playlist,
+            self.consolidate_blanks(sequence),
+            duration_change=length - total,
+        )
+        return removed
 
     def place_item(
         self, playlist: ET.Element, item: ET.Element, position: int | None, mode: object
@@ -1041,38 +844,17 @@ class ProjectDocument:
             self._append_entry(playlist, item)
             return
         sequence = self.timeline_items(playlist)
-        frame = (
-            sum(self.item_duration(node) for node in sequence)
-            if position is None
-            else position
-        )
-        start_index = self.split_sequence_at(sequence, frame)
-        removed_service_ids: set[str] = set()
-        if mode == "insert":
-            self._check_splice(sequence, start_index, start_index)
-            sequence.insert(start_index, item)
-        else:
-            end_index = self.split_sequence_at(
-                sequence, frame + self.item_duration(item)
-            )
-            self._check_splice(sequence, start_index, end_index)
-            removed_service_ids = {
-                node.get("producer", "")
-                for node in sequence[start_index:end_index]
-                if node.tag == "entry"
-            }
-            sequence[start_index:end_index] = [item]
-        self.replace_sequence(playlist, self.consolidate_blanks(sequence))
-        if mode == "overwrite":
-            self.remove_unreferenced_services(removed_service_ids)
-        self.update_main_duration()
+        total = self._track_length(playlist, sequence)
+        frame = total if position is None else position
+        remove = self.item_duration(item) if mode == "overwrite" else 0
+        removed = self._splice_frames(playlist, sequence, total, frame, remove, item)
+        self.remove_unreferenced_services(removed)
+        self._finish_timeline_edit()
 
     def _technical_blank(self, sequence: list[ET.Element]) -> bool:
         return (
             len(sequence) == 1
-            and sequence[0].tag == "blank"
-            and set(sequence[0].attrib) == {"length"}
-            and len(sequence[0]) == 0
+            and plain_blank(sequence[0])
             and self.item_duration(sequence[0]) == 1
         )
 
@@ -1082,54 +864,72 @@ class ProjectDocument:
         return [] if self._technical_blank(sequence) else sequence
 
     def _append_entry(self, playlist: ET.Element, entry: ET.Element) -> None:
-        if not self._append_durations:
-            for track in self.tracks():
-                self._append_durations[track.playlist] = sum(
-                    self.item_duration(item) for item in self.sequence(track.playlist)
-                )
-        duration = self._append_durations[playlist]
-        if duration == 1:
+        if not self._track_durations.get(playlist):
             sequence = self.sequence(playlist)
             if self._technical_blank(sequence):
                 playlist.remove(sequence[0])
-                duration = 0
         index = len(playlist)
         while index and playlist[index - 1].tag == "filter":
             index -= 1
         self._register_ids(entry, self.id_map())
         playlist.insert(index, entry)
-        self._append_durations[playlist] = duration + self.item_duration(entry)
-        self._set_main_duration(max(self._append_durations.values()))
+        if entry.get("out") is None:
+            self._track_durations.clear()
+        self._update_track_duration(playlist, self.item_duration(entry))
+
+    def _measure_tracks(self) -> dict[ET.Element, int]:
+        return {
+            track.playlist: sum(
+                self.item_duration(item) for item in self.timeline_items(track.playlist)
+            )
+            for track in self.tracks()
+        }
+
+    def _track_length(self, playlist: ET.Element, items: list[ET.Element]) -> int:
+        if playlist in self._track_durations:
+            return self._track_durations[playlist]
+        return sum(self.item_duration(item) for item in items)
+
+    def _update_track_duration(self, playlist: ET.Element, delta: int) -> None:
+        if self._track_durations:
+            self._track_durations[playlist] += delta
+        self._finish_timeline_edit()
+
+    def _finish_timeline_edit(self) -> None:
+        durations = self._track_durations
+        if not durations:
+            durations = self._measure_tracks()
+            # A missing out inherits a producer end that may change with the timeline.
+            if all(
+                entry.get("out") is not None
+                for track in durations
+                for entry in track.iterfind("entry")
+            ):
+                self._track_durations = durations
+        self._set_main_duration(max(durations.values(), default=0))
 
     def timeline_duration(self) -> int:
-        return max(
-            (
-                sum(
-                    self.item_duration(item)
-                    for item in self.timeline_items(track.playlist)
-                )
-                for track in self.tracks()
-            ),
-            default=0,
-        )
+        return max(self._measure_tracks().values(), default=0)
 
     def update_main_duration(self) -> None:
-        self._append_durations.clear()
-        self._set_main_duration(max(1, self.timeline_duration()))
+        self._track_durations.clear()
+        self._set_main_duration(self.timeline_duration())
 
     def _set_main_duration(self, duration: int) -> None:
+        duration = max(1, duration)
+        frame_out = str(duration - 1)
         main = self.main_tractor()
         main.set("in", "0")
-        main.set("out", str(max(0, duration - 1)))
+        main.set("out", frame_out)
         background = self.id_map().get(BACKGROUND_ID)
         black = self.id_map().get("black")
         if background is not None and black is not None:
-            black.set("out", str(max(0, duration - 1)))
+            black.set("out", frame_out)
             _set_property(black, "length", duration)
             entries = self.sequence(background)
             if entries:
                 entries[0].set("in", "0")
-                entries[0].set("out", str(max(0, duration - 1)))
+                entries[0].set("out", frame_out)
 
     def ensure_shotcut_structure(self) -> None:
         """Upgrade minimal/legacy MLT timelines to Shotcut's expected background layout."""
@@ -1142,41 +942,15 @@ class ProjectDocument:
                 _set_property(main, "shotcut:projectNote", legacy_notes)
         container = self.track_container()
         existing_tracks = container.findall("track")
-        if existing_tracks:
-            first = self.id_map().get(existing_tracks[0].get("producer", ""))
-            if first is not None and first.get("id") == BACKGROUND_ID:
-                return
-            background_index = next(
-                (
-                    index
-                    for index, item in enumerate(existing_tracks)
-                    if item.get("producer") == BACKGROUND_ID
-                ),
-                None,
-            )
-            if background_index is not None:
-                background_track = existing_tracks[background_index]
-                old_indices = {
-                    id(element): index for index, element in enumerate(existing_tracks)
-                }
-                container.remove(background_track)
-                first_track_position = next(
-                    (
-                        index
-                        for index, child in enumerate(container)
-                        if child.tag == "track"
-                    ),
-                    len(container),
-                )
-                container.insert(first_track_position, background_track)
-                new_elements = container.findall("track")
+        for track in existing_tracks:
+            if track.get("producer") != BACKGROUND_ID:
+                continue
+            if track is not existing_tracks[0]:
+                track_layout.move_before(container, track, existing_tracks[0])
                 self.remap_track_transitions(
-                    {
-                        old_indices[id(element)]: index
-                        for index, element in enumerate(new_elements)
-                    }
+                    track_layout.index_changes(existing_tracks, container)
                 )
-                return
+            return
         duration = max(
             (
                 sum(self.item_duration(item) for item in self.sequence(track.playlist))
@@ -1190,27 +964,9 @@ class ProjectDocument:
             if BACKGROUND_ID not in self.id_map()
             else self.new_id("background")
         )
-        black = ET.Element(
-            "producer", {"id": black_id, "in": "0", "out": str(duration - 1)}
-        )
-        for name, value in (
-            ("length", duration),
-            ("eof", "pause"),
-            ("resource", "0"),
-            ("mlt_service", "color"),
-            ("mlt_image_format", "rgba"),
-            ("set.test_audio", 0),
-        ):
-            _set_property(black, name, value)
-        background = ET.Element("playlist", {"id": background_id})
-        ET.SubElement(
-            background,
-            "entry",
-            {"producer": black_id, "in": "0", "out": str(duration - 1)},
-        )
+        black, background = producers.background(black_id, background_id, duration)
         self.insert_root_before_main(black)
         self.insert_root_before_main(background)
-        old_count = len(existing_tracks)
         insertion_index = next(
             (index for index, child in enumerate(container) if child.tag == "track"),
             len(container),
@@ -1218,151 +974,33 @@ class ProjectDocument:
         container.insert(
             insertion_index, ET.Element("track", {"producer": background_id})
         )
-        self.remap_track_transitions({old: old + 1 for old in range(old_count)})
-        self.invalidate()
-        self.ensure_default_track_transitions()
-
-    def _transition(
-        self, service: str, a_track: int, b_track: int, **props: object
-    ) -> ET.Element:
-        transition = ET.Element("transition", {"id": self.new_id("transition")})
-        _set_property(transition, "a_track", a_track)
-        _set_property(transition, "b_track", b_track)
-        for key, value in props.items():
-            _set_property(transition, key, value)
-        _set_property(transition, "mlt_service", service)
-        return transition
+        self._finish_track_change(existing_tracks)
 
     def ensure_default_track_transitions(self) -> None:
         main = self.main_tractor()
-        tracks = self.tracks()
-        existing = [child for child in main if child.tag == "transition"]
-        bottom_video = next(
-            (track.xml_index for track in tracks if track.kind == "video"), 0
-        )
-        for track in tracks:
-            has_mix = any(
-                _property(item, "mlt_service") == "mix"
-                and _property(item, "b_track") == str(track.xml_index)
-                and _property(item, "always_active") == "1"
-                for item in existing
-            )
-            if not has_mix:
-                mix = self._transition(
-                    "mix", 0, track.xml_index, always_active=1, sum=1
-                )
-                _set_property(mix, "shotcut:mcpDefault", 1)
-                main.append(mix)
-                existing.append(mix)
-            if track.kind == "video":
-                has_composite = any(
-                    _property(item, "mlt_service")
-                    in {"qtblend", "movit.overlay", "frei0r.cairoblend"}
-                    and _property(item, "b_track") == str(track.xml_index)
-                    for item in existing
-                )
-                if not has_composite:
-                    a_track = 0 if track.xml_index == bottom_video else bottom_video
-                    composite = self._transition(
-                        "qtblend", a_track, track.xml_index, threads=0
-                    )
-                    _set_property(
-                        composite,
-                        "disable",
-                        1 if track.xml_index == bottom_video else 0,
-                    )
-                    _set_property(composite, "shotcut:mcpDefault", 1)
-                    main.append(composite)
-                    existing.append(composite)
+        for transition in transitions.defaults(main, self.tracks(), self.new_id):
+            self._register_ids(transition, self.id_map())
+            main.append(transition)
 
     def remap_track_transitions(self, mapping: Mapping[int, int | None]) -> None:
-        main = self.main_tractor()
-        bottom_video = next(
-            (track.xml_index for track in self.tracks() if track.kind == "video"), 0
+        transitions.remap(self.main_tractor(), self.tracks(), mapping)
+        self.invalidate()
+
+    def _finish_track_change(self, previous: list[ET.Element]) -> None:
+        self.remap_track_transitions(
+            track_layout.index_changes(previous, self.track_container())
         )
-        composites: dict[ET.Element, int] = {}
-        for transition in list(main.findall("transition")):
-            a = _property(transition, "a_track")
-            b = _property(transition, "b_track")
-            if a is None or b is None:
-                continue
-            old_a, old_b = int(a), int(b)
-            new_a, new_b = mapping.get(old_a, old_a), mapping.get(old_b, old_b)
-            if (
-                new_b is not None
-                and _property(transition, "shotcut:mcpDefault") == "1"
-                and _property(transition, "mlt_service") == "qtblend"
-            ):
-                new_a = 0 if new_b == bottom_video else bottom_video
-                if (old_a == 0) != (new_a == 0):
-                    _set_property(transition, "disable", 1 if new_a == 0 else 0)
-                composites[transition] = new_b
-            if new_a is None or new_b is None:
-                main.remove(transition)
-                continue
-            _set_property(transition, "a_track", new_a)
-            _set_property(transition, "b_track", new_b)
-        ordered = iter(sorted(composites, key=composites.__getitem__))
-        for index, child in enumerate(main):
-            if child in composites:
-                main[index] = next(ordered)
+        self.ensure_default_track_transitions()
 
     @edit_operation()
     def add_track(self, operation: dict[str, object]) -> dict[str, object]:
-        kind = operation.get("kind")
-        if kind not in {"video", "audio"}:
-            raise ToolError("kind must be video or audio.")
         current = self.tracks()
-        number = 1 + sum(track.kind == kind for track in current)
-        name = operation.get("name") or ("V" if kind == "video" else "A") + str(number)
-        if not isinstance(name, str) or not name.strip():
-            raise ToolError("name must be a non-empty string.")
-        if any(track.name == name for track in current):
-            raise ToolError(f"A track named {name!r} already exists.")
-        playlist_id = self.new_id("playlist")
-        playlist = ET.Element("playlist", {"id": playlist_id})
-        _set_property(playlist, f"shotcut:{kind}", 1)
-        _set_property(playlist, "shotcut:name", name)
-        if kind == "audio":
-            _set_property(playlist, "hide", 1)
-        ET.SubElement(playlist, "blank", {"length": "1"})
-        self.insert_root_before_main(playlist)
-
         container = self.track_container()
-        track_elements = container.findall("track")
-        if kind == "video":
-            insertion_index = next(
-                (
-                    list(container).index(track.element)
-                    for track in current
-                    if track.kind == "audio"
-                ),
-                max(
-                    (list(container).index(item) for item in track_elements), default=-1
-                )
-                + 1,
-            )
-        else:
-            insertion_index = (
-                max(
-                    (list(container).index(item) for item in track_elements), default=-1
-                )
-                + 1
-            )
-        old_count = len(track_elements)
-        new_xml_index = sum(
-            1 for child in list(container)[:insertion_index] if child.tag == "track"
-        )
-        container.insert(
-            insertion_index, ET.Element("track", {"producer": playlist_id})
-        )
-        mapping = {
-            old: (old + 1 if old >= new_xml_index else old) for old in range(old_count)
-        }
-        self.remap_track_transitions(mapping)
-        self.invalidate()
-        self.ensure_default_track_transitions()
-        return {"track_id": playlist_id, "name": name, "kind": kind}
+        previous = container.findall("track")
+        track = track_layout.insert(container, current, operation, self.new_id)
+        self.insert_root_before_main(track.playlist)
+        self._finish_track_change(previous)
+        return {"track_id": track.id, "name": track.name, "kind": track.kind}
 
     @edit_operation()
     def remove_track(self, operation: dict[str, object]) -> dict[str, object]:
@@ -1373,70 +1011,33 @@ class ProjectDocument:
             if item.tag == "entry"
         }
         container = self.track_container()
-        old_count = len(container.findall("track"))
+        previous = container.findall("track")
         container.remove(track.element)
-        mapping: dict[int, int | None] = {
-            old: (
-                None
-                if old == track.xml_index
-                else old - 1
-                if old > track.xml_index
-                else old
-            )
-            for old in range(old_count)
-        }
-        self.remap_track_transitions(mapping)
         if not any(
             item.get("producer") == track.id for item in container.findall("track")
         ):
             self.root.remove(track.playlist)
-        self.invalidate()
+        self._finish_track_change(previous)
         self.remove_unreferenced_services(removed_service_ids)
-        self.ensure_default_track_transitions()
         self.update_main_duration()
         return {"removed_track": track.name, "track_id": track.id}
 
     @edit_operation()
     def update_track(self, operation: dict[str, object]) -> dict[str, object]:
         track = self.find_track(operation.get("track"))
-        if "name" in operation:
-            name = operation["name"]
-            if not isinstance(name, str) or not name.strip():
-                raise ToolError("name must be a non-empty string.")
-            if any(item.id != track.id and item.name == name for item in self.tracks()):
-                raise ToolError(f"A track named {name!r} already exists.")
-            _set_property(track.playlist, "shotcut:name", name)
-            track.name = name
-        if "locked" in operation:
-            value = operation["locked"]
-            if not isinstance(value, bool):
-                raise ToolError("locked must be a boolean.")
-            _set_property(track.playlist, "shotcut:lock", 1 if value else 0)
-        track.update_visibility(operation)
+        track_layout.update(track, operation, self.tracks())
         if "composite" in operation:
             composite = operation["composite"]
             if not isinstance(composite, bool) or track.kind != "video":
                 raise ToolError(
                     "composite must be a boolean and applies only to video tracks."
                 )
-            transition = next(
-                (
-                    item
-                    for item in self.main_tractor().findall("transition")
-                    if _property(item, "b_track") == str(track.xml_index)
-                    and _property(item, "mlt_service")
-                    in {"qtblend", "movit.overlay", "frei0r.cairoblend"}
-                ),
-                None,
-            )
+            main = self.main_tractor()
+            transition = transitions.composite(main, track.xml_index)
             if transition is None:
                 self.ensure_default_track_transitions()
-                transition = next(
-                    item
-                    for item in self.main_tractor().findall("transition")
-                    if _property(item, "b_track") == str(track.xml_index)
-                    and _property(item, "mlt_service") == "qtblend"
-                )
+                transition = transitions.composite(main, track.xml_index)
+                assert transition is not None
             _set_property(transition, "disable", 0 if composite else 1)
         return {"track_id": track.id, "name": track.name, "updated": True}
 
@@ -1447,79 +1048,17 @@ class ProjectDocument:
         if track.id == before.id:
             return {"moved": False, "track_id": track.id}
         container = self.track_container()
-        old_elements = container.findall("track")
-        old_indices = {id(element): index for index, element in enumerate(old_elements)}
-        container.remove(track.element)
-        insertion_index = list(container).index(before.element)
-        container.insert(insertion_index, track.element)
-        new_elements = container.findall("track")
-        mapping = {
-            old_indices[id(element)]: index
-            for index, element in enumerate(new_elements)
-        }
-        self.remap_track_transitions(mapping)
-        self.invalidate()
-        self.ensure_default_track_transitions()
+        previous = container.findall("track")
+        track_layout.move_before(container, track.element, before.element)
+        self._finish_track_change(previous)
         return {"moved": True, "track_id": track.id, "before": before.id}
 
     def create_media_producer(
         self, operation: dict[str, object]
     ) -> tuple[ET.Element, ET.Element]:
-        raw_path = operation.get("path")
-        if not isinstance(raw_path, str):
-            raise ToolError("path must be a string.")
-        media_path = _media_path(raw_path)
-        if not media_path.is_file():
-            raise ToolError(f"Media not found: {media_path}")
-        probe = probe_media_raw(media_path)
-        duration_seconds = media_duration(probe)
-        producer_service = _media_producer_service(probe, duration_seconds)
-        image_duration = _number(
-            operation.get("image_duration_seconds", 5.0), "image_duration_seconds", 0.04
-        )
-        full_frames = max(
-            1, _frames_covering_seconds(duration_seconds or image_duration, self.fps)
-        )
-        if "in_frame" in operation:
-            frame_in = _int(operation["in_frame"], "in_frame", 0)
-        else:
-            frame_in = round(
-                _number(operation.get("in_seconds", 0), "in_seconds", 0) * self.fps
-            )
-        if "out_frame" in operation:
-            frame_out = _int(operation["out_frame"], "out_frame", 0)
-        elif "out_seconds" in operation:
-            out_seconds = _number(
-                operation["out_seconds"],
-                "out_seconds",
-                0.001,
-            )
-            frame_out = _frames_covering_seconds(out_seconds, self.fps) - 1
-        else:
-            frame_out = full_frames - 1
-        if frame_out < frame_in or frame_out >= full_frames:
-            raise ToolError(
-                f"Invalid range: in={frame_in}, out={frame_out}, media={full_frames} frames."
-            )
-        producer_id = self.new_id("producer")
-        producer = ET.Element(
-            "producer", {"id": producer_id, "in": "0", "out": str(full_frames - 1)}
-        )
-        for name, value in (
-            ("length", full_frames),
-            ("eof", "pause"),
-            ("resource", str(media_path).replace("\\", "/")),
-            ("mlt_service", producer_service),
-            ("shotcut:caption", operation.get("caption") or media_path.name),
-            ("shotcut:hash", shotcut_file_hash(media_path)),
-        ):
-            _set_property(producer, name, value)
-        if producer_service == "avformat-novalidate":
-            _set_property(producer, "seekable", 1)
-            _set_property(producer, "shotcut:skipConvert", 1)
-        entry = ET.Element(
-            "entry",
-            {"producer": producer_id, "in": str(frame_in), "out": str(frame_out)},
+        path = producers.media_path(operation)
+        producer, entry = producers.create_clip(
+            operation, path, probe_media_raw(path), self.fps, self.new_id
         )
         self.insert_root_before_main(producer)
         return producer, entry
@@ -1527,7 +1066,12 @@ class ProjectDocument:
     @edit_operation(alias_target="created_item")
     def add_clip(self, operation: dict[str, object]) -> dict[str, object]:
         track = self.find_track(operation.get("track"))
-        producer, entry = self.create_media_producer(operation)
+        _, entry = self.create_media_producer(operation)
+        return self._place_clip(track, entry, operation)
+
+    def _place_clip(
+        self, track: TrackRef, entry: ET.Element, operation: dict[str, object]
+    ) -> dict[str, object]:
         position = operation.get("position_frame")
         if position is not None:
             position = _int(position, "position_frame", 0)
@@ -1535,7 +1079,7 @@ class ProjectDocument:
             track.playlist, entry, position, operation.get("mode", "insert")
         )
         return {
-            "producer_id": producer.get("id"),
+            "producer_id": entry.get("producer"),
             "track_id": track.id,
             "duration_frames": self.item_duration(entry),
         }
@@ -1588,23 +1132,7 @@ class ProjectDocument:
         sequence, index, item = self._item(track, operation.get("item_index"))
         if item.tag != "entry" or self.is_transition(item):
             raise ToolError("Only regular clips can have their media replaced.")
-        original_id = item.get("producer", "")
-        original = self.id_map().get(original_id)
-        if original is None or original.tag != "producer":
-            raise ToolError(
-                "replace_item_media currently supports regular producer-backed clips only."
-            )
-        service = _property(original, "mlt_service")
-        if service not in {"avformat", "avformat-novalidate", "qimage"}:
-            raise ToolError(
-                "replace_item_media supports ordinary media and still-image clips only."
-            )
-        if _property(original, "shotcut:proxy") or _property(
-            original, "shotcut:proxyResource"
-        ):
-            raise ToolError(
-                "Proxy-backed clips require a dedicated proxy-aware replacement."
-            )
+        producers.check_replaceable(self.id_map().get(item.get("producer", "")))
         if (index > 0 and self.is_transition(sequence[index - 1])) or (
             index + 1 < len(sequence) and self.is_transition(sequence[index + 1])
         ):
@@ -1615,51 +1143,16 @@ class ProjectDocument:
         frame_out = _clock_to_frames(item.get("out"), self.fps)
         if frame_out is None:
             frame_out = frame_in + self.item_duration(item) - 1
-        raw_path = operation.get("path")
-        if not isinstance(raw_path, str):
-            raise ToolError("path must be a string.")
-        media_path = _media_path(raw_path)
-        if not media_path.is_file():
-            raise ToolError(f"Media not found: {media_path}")
-        payload = probe_media_raw(media_path)
-        duration_seconds = media_duration(payload)
-        producer_service = _media_producer_service(payload, duration_seconds)
-        full_frames = (
-            max(1, _frames_covering_seconds(duration_seconds, self.fps))
-            if duration_seconds is not None
-            else frame_out + 1
+        media_path = producers.media_path(operation)
+        producer, old_path = producers.replace_media(
+            operation,
+            media_path,
+            probe_media_raw(media_path),
+            self.fps,
+            frame_out,
+            lambda: self.isolate_entry_service(item),
         )
-        if frame_out >= full_frames:
-            raise ToolError(
-                f"Replacement media has {full_frames} frames; source frame {frame_out} is required."
-            )
-        producer = self.isolate_entry_service(item)
-        old_path = _property(producer, "resource")
-        producer.set("in", "0")
-        producer.set("out", str(full_frames - 1))
-        _set_property(producer, "length", full_frames)
-        _set_property(producer, "resource", str(media_path).replace("\\", "/"))
-        _set_property(producer, "mlt_service", producer_service)
-        if producer_service == "avformat-novalidate":
-            _set_property(producer, "seekable", 1)
-            _set_property(producer, "shotcut:skipConvert", 1)
-        else:
-            _remove_property(producer, "seekable")
-            _remove_property(producer, "shotcut:skipConvert")
-        _set_property(producer, "shotcut:hash", shotcut_file_hash(media_path))
-        caption = operation.get("caption", media_path.name)
-        if not isinstance(caption, str):
-            raise ToolError("caption must be a string.")
-        _set_property(producer, "shotcut:caption", caption)
-        for prop in list(producer.findall("property")):
-            name = prop.get("name", "")
-            if name in {
-                "audio_index",
-                "video_index",
-                "astream",
-                "vstream",
-            } or name.startswith("meta."):
-                producer.remove(prop)
+        self._track_durations.clear()
         return {
             "replaced": True,
             "producer_id": producer.get("id"),
@@ -1675,76 +1168,9 @@ class ProjectDocument:
     @edit_operation(alias_target="created_item")
     def add_generator(self, operation: dict[str, object]) -> dict[str, object]:
         track = self.find_track(operation.get("track"))
-        generator = operation.get("generator")
-        if generator not in {"color", "text", "tone", "noise"}:
-            raise ToolError("generator must be color, text, tone, or noise.")
-        duration = _int(operation.get("duration_frames"), "duration_frames", 1)
-        producer_id = self.new_id("producer")
-        producer = ET.Element(
-            "producer", {"id": producer_id, "in": "0", "out": str(duration - 1)}
-        )
-        _set_property(producer, "length", duration)
-        _set_property(producer, "eof", "pause")
-        if generator in {"color", "text"}:
-            color = operation.get(
-                "color", "#00000000" if generator == "text" else "#000000"
-            )
-            _set_property(producer, "resource", color)
-            _set_property(producer, "mlt_service", "color")
-            _set_property(producer, "mlt_image_format", "rgba")
-        elif generator == "tone":
-            _set_property(producer, "resource", "tone:")
-            _set_property(producer, "mlt_service", "tone")
-            _set_property(producer, "frequency", operation.get("frequency", 440))
-            _set_property(producer, "level", operation.get("level", -12))
-        else:
-            _set_property(producer, "resource", "noise:")
-            _set_property(producer, "mlt_service", "noise")
-        if generator == "text":
-            text = operation.get("text")
-            if not isinstance(text, str) or not text:
-                raise ToolError("text must be a non-empty string.")
-            filter_element = ET.SubElement(
-                producer,
-                "filter",
-                {"id": self.new_id("filter"), "in": "0", "out": str(duration - 1)},
-            )
-            defaults: dict[str, object] = {
-                "mlt_service": "dynamictext",
-                "shotcut:filter": "dynamicText",
-                "argument": text,
-                "geometry": "10%/10%:80%x80%",
-                "family": "Verdana" if os.name == "nt" else "Sans",
-                "size": max(24, int(self.profile().get("height", "1080")) // 18),
-                "fgcolour": "#ffffffff",
-                "bgcolour": "#00000000",
-                "olcolour": "#aa000000",
-                "outline": 3,
-                "halign": "center",
-                "valign": "middle",
-            }
-            properties = operation.get("properties", {})
-            if not is_object(properties):
-                raise ToolError("Text generator properties must be an object.")
-            defaults.update(properties)
-            for name, value in defaults.items():
-                _set_property(filter_element, name, value)
-        entry = ET.Element(
-            "entry", {"producer": producer_id, "in": "0", "out": str(duration - 1)}
-        )
+        producer, entry = producers.generator(operation, self.new_id, self.profile)
         self.insert_root_before_main(producer)
-        position = operation.get("position_frame")
-        self.place_item(
-            track.playlist,
-            entry,
-            _int(position, "position_frame", 0) if position is not None else None,
-            operation.get("mode", "insert"),
-        )
-        return {
-            "producer_id": producer_id,
-            "track_id": track.id,
-            "duration_frames": duration,
-        }
+        return self._place_clip(track, entry, operation)
 
     def _item(
         self, track: TrackRef, index: object
@@ -1769,12 +1195,24 @@ class ProjectDocument:
         ripple = operation.get("ripple", False)
         if not isinstance(ripple, bool):
             raise ToolError("ripple must be a boolean.")
-        sequence[index : index + 1] = (
-            [] if ripple else [ET.Element("blank", {"length": str(duration)})]
-        )
-        self.replace_sequence(track.playlist, self.consolidate_blanks(sequence))
+        if ripple and len(sequence) > 1 and track.playlist.find("blank") is None:
+            track.playlist.remove(item)
+            for node in item.iter():
+                if node_id := node.get("id"):
+                    self.id_map().pop(node_id)
+            if self._track_durations:
+                self._track_durations[track.playlist] -= duration
+        else:
+            sequence[index : index + 1] = (
+                [] if ripple else [ET.Element("blank", {"length": str(duration)})]
+            )
+            self.replace_sequence(
+                track.playlist,
+                self.consolidate_blanks(sequence),
+                duration_change=-duration if ripple else 0,
+            )
         self.remove_unreferenced_services({removed_service_id})
-        self.update_main_duration()
+        self._finish_timeline_edit()
         return {"removed": True, "duration_frames": duration, "ripple": ripple}
 
     @edit_operation(selector_field="item_index")
@@ -1785,79 +1223,58 @@ class ProjectDocument:
         sequence, index, item, frame_in, frame_out = self._regular_clip(
             track, operation.get("item_index")
         )
-        ripple_scope = operation.get("ripple_scope", "track")
-        if ripple_scope not in {"track", "all_unlocked"}:
-            raise ToolError("ripple_scope must be track or all_unlocked.")
-        edge = operation.get("edge")
-        if edge is not None:
-            if edge not in {"start", "end"}:
-                raise ToolError("edge must be start or end.")
-            delta = _int(operation.get("delta"), "delta")
-            if delta == 0:
-                raise ToolError("delta must not be zero.")
-            new_in = frame_in + delta if edge == "start" else frame_in
-            new_out = frame_out + delta if edge == "end" else frame_out
-        else:
-            if ripple_scope != "track":
-                raise ToolError("ripple_scope requires an edge+delta trim.")
-            new_in = _int(operation.get("in_frame", frame_in), "in_frame", 0)
-            new_out = _int(operation.get("out_frame", frame_out), "out_frame", 0)
-        self._check_source_range(item, new_in, new_out)
-        if new_in != frame_in:
+        trim = plan_trim(operation, frame_in, frame_out)
+        self._check_source_range(item, trim.in_frame, trim.out_frame)
+        if trim.start_duration_change:
             self._check_splice(sequence, index, index)
-        if new_out != frame_out:
+        if trim.end_duration_change:
             self._check_splice(sequence, index + 1, index + 1)
-        old_duration = frame_out - frame_in + 1
-        new_duration = new_out - new_in + 1
-        duration_change = new_duration - old_duration
-        timeline_start = sum(self.item_duration(node) for node in sequence[:index])
-        ripple = _boolean(operation.get("ripple", True), "ripple")
-        ripple_markers = _boolean(
-            operation.get("ripple_markers", False), "ripple_markers"
+        start = (
+            sum(self.item_duration(node) for node in sequence[:index])
+            if trim.ripple_markers or trim.ripple_scope == "all_unlocked"
+            else 0
         )
-        if not ripple:
-            if ripple_scope != "track" or ripple_markers:
-                raise ToolError("Ripple scope and marker shifting require ripple=true.")
-            if new_out != frame_out:
+        if not trim.ripple:
+            if trim.end_duration_change:
                 self._compensate_trim_blank(
-                    sequence, index, "after", frame_out - new_out
+                    sequence, index, "after", -trim.end_duration_change
                 )
-            if new_in != frame_in:
+            if trim.start_duration_change:
                 self._compensate_trim_blank(
-                    sequence, index, "before", new_in - frame_in
+                    sequence, index, "before", -trim.start_duration_change
                 )
-        item.set("in", str(new_in))
-        item.set("out", str(new_out))
-        self.replace_sequence(track.playlist, self.consolidate_blanks(sequence))
+
+        item.set("in", str(trim.in_frame))
+        item.set("out", str(trim.out_frame))
+        if not trim.ripple or (
+            track.playlist.find("blank") is not None
+            and any(a.tag == b.tag == "blank" for a, b in pairwise(sequence))
+        ):
+            self.replace_sequence(track.playlist, self.consolidate_blanks(sequence))
+
         ripple_track_count = 0
-        if edge is not None and ripple and ripple_scope == "all_unlocked":
-            ripple_position = (
-                timeline_start
-                if edge == "start"
-                else timeline_start + min(old_duration, new_duration)
-            )
+        if trim.ripple_scope == "all_unlocked":
+            position = start if trim.start_duration_change else start + trim.end_offset
             ripple_track_count = self._ripple_unlocked_tracks(
-                track, ripple_position, duration_change
+                track, position, trim.duration_change
             )
-        if ripple_markers:
-            end_delta = new_out - frame_out
-            self._shift_markers(
-                timeline_start + old_duration + min(0, end_delta), end_delta
+        if trim.ripple and trim.ripple_scope == "track":
+            self._update_track_duration(track.playlist, trim.duration_change)
+        else:
+            self.update_main_duration()
+        if trim.ripple_markers:
+            container = self.markers_container()
+            markers.shift(
+                container, start + trim.end_offset, trim.end_duration_change, self._time
             )
-            self._shift_markers(timeline_start, frame_in - new_in)
-        ripple_tracks = operation.get("ripple_tracks")
-        if ripple_tracks not in (None, [], False):
-            raise ToolError(
-                "ripple_tracks is not supported; use ripple_scope=all_unlocked."
-            )
-        self.update_main_duration()
+            markers.shift(container, start, trim.start_duration_change, self._time)
         return {
             "trimmed": True,
-            "in_frame": new_in,
-            "out_frame": new_out,
-            "duration_change_frames": duration_change,
-            "ripple": ripple,
-            "ripple_scope": ripple_scope,
+            "in_frame": trim.in_frame,
+            "out_frame": trim.out_frame,
+            "duration_change_frames": trim.duration_change,
+            "ripple": trim.ripple,
+            "ripple_scope": trim.ripple_scope,
             "ripple_track_count": ripple_track_count,
         }
 
@@ -1915,48 +1332,24 @@ class ProjectDocument:
         removed_service_ids: set[str] = set()
         for track in tracks:
             sequence = self.timeline_items(track.playlist)
-            total = sum(self.item_duration(item) for item in sequence)
+            total = self._track_length(track.playlist, sequence)
             if position >= total:
                 continue
-            start = self.split_sequence_at(sequence, position)
             if delta > 0:
-                self._check_splice(sequence, start, start)
-                sequence.insert(start, ET.Element("blank", {"length": str(delta)}))
+                remove, gap = 0, delta
             else:
-                duration = min(-delta, total - position)
-                end = self.split_sequence_at(sequence, position + duration)
-                self._check_splice(sequence, start, end)
-                removed_service_ids.update(
-                    item.get("producer", "")
-                    for item in sequence[start:end]
-                    if item.tag == "entry"
+                remove = min(-delta, total - position)
+                gap = 0 if ripple else remove
+            replacement = ET.Element("blank", {"length": str(gap)}) if gap else None
+            removed_service_ids.update(
+                self._splice_frames(
+                    track.playlist, sequence, total, position, remove, replacement
                 )
-                sequence[start:end] = (
-                    [] if ripple else [ET.Element("blank", {"length": str(duration)})]
-                )
-                longest = max(longest, duration)
-            self.replace_sequence(track.playlist, self.consolidate_blanks(sequence))
+            )
+            longest = max(longest, remove)
             count += 1
         self.remove_unreferenced_services(removed_service_ids)
         return count, longest
-
-    def _shift_markers(self, boundary: int, delta: int) -> None:
-        if delta == 0:
-            return
-        container = self.markers_container()
-        if container is None:
-            return
-        for marker in container.findall("properties"):
-            start = self._time(_property(marker, "start"))
-            for prop in marker.findall("property"):
-                if prop.get("name") not in {"start", "end"} or not prop.text:
-                    continue
-                frame = self._time(prop.text)
-                if frame is None or frame < boundary:
-                    continue
-                if prop.get("name") == "end" and frame == boundary and start != frame:
-                    continue
-                prop.text = str(max(boundary, frame + delta))
 
     def _regular_clip(
         self, track: TrackRef, item_index: object
@@ -2087,8 +1480,8 @@ class ProjectDocument:
             clone = self.clone_service(original)
             right.set("producer", clone.get("id", ""))
             self.insert_root_before_main(clone)
-        sequence[index : index + 1] = [left, right]
-        self.replace_sequence(track.playlist, sequence)
+        self._register_ids(right, self.id_map())
+        track.playlist.insert(list(track.playlist).index(left) + 1, right)
         return {"split": True, "left_index": index, "right_index": index + 1}
 
     @edit_operation(selector_field="item_index")
@@ -2157,7 +1550,7 @@ class ProjectDocument:
         )
         if ripple and removed:
             self.retime_annotations(operation, start, removed)
-        self.update_main_duration()
+        self._finish_timeline_edit()
         return {
             "removed_range_frames": removed,
             "track_count": count,
@@ -2187,65 +1580,17 @@ class ProjectDocument:
         )
         if duration >= left_duration or duration >= right_duration:
             raise ToolError("The transition must be shorter than both clips.")
-        left_in = _clock_to_frames(left.get("in"), self.fps) or 0
-        left_out = (
-            _clock_to_frames(left.get("out"), self.fps) or left_in + left_duration - 1
+        left_out = (self._time(left.get("in")) or 0) + left_duration - 1
+        right_in = self._time(right.get("in")) or 0
+        tractor = transitions.overlap(
+            operation, left, right, duration, left_out, right_in, self.new_id
         )
-        right_in = _clock_to_frames(right.get("in"), self.fps) or 0
-        # These occurrences survive the transition; retain their batch identities.
-        pre = left
-        pre.set("out", str(left_out - duration))
-        post = right
-        post.set("in", str(right_in + duration))
-        tractor_id = self.new_id("tractor_transition")
-        tractor = ET.Element(
-            "tractor", {"id": tractor_id, "in": "0", "out": str(duration - 1)}
-        )
-        _set_property(tractor, "shotcut:transition", 1)
-        _set_property(tractor, "shotcut:caption", operation.get("name", "Transition"))
-        ET.SubElement(
-            tractor,
-            "track",
-            {
-                "producer": left.get("producer", ""),
-                "in": str(left_out - duration + 1),
-                "out": str(left_out),
-            },
-        )
-        ET.SubElement(
-            tractor,
-            "track",
-            {
-                "producer": right.get("producer", ""),
-                "in": str(right_in),
-                "out": str(right_in + duration - 1),
-            },
-        )
-        video_service = operation.get("service", "luma")
-        if not isinstance(video_service, str) or not re.fullmatch(
-            r"[A-Za-z0-9_.:+-]+", video_service
-        ):
-            raise ToolError("Invalid transition service.")
-        video = self._transition(video_service, 0, 1)
-        video.set("out", str(duration - 1))
-        properties = operation.get("properties", {})
-        if not is_object(properties):
-            raise ToolError("Transition properties must be an object.")
-        for name, value in properties.items():
-            _set_property(video, name, value)
-        tractor.append(video)
-        audio_crossfade = _boolean(
-            operation.get("audio_crossfade", True), "audio_crossfade"
-        )
-        if audio_crossfade:
-            audio = self._transition("mix", 0, 1, start=-2, accepts_blanks=1)
-            audio.set("out", str(duration - 1))
-            tractor.append(audio)
         self.insert_root_before_main(tractor)
+        tractor_id = tractor.attrib["id"]
         transition_entry = ET.Element(
             "entry", {"producer": tractor_id, "in": "0", "out": str(duration - 1)}
         )
-        sequence[left_index : left_index + 2] = [pre, transition_entry, post]
+        sequence.insert(left_index + 1, transition_entry)
         self.replace_sequence(track.playlist, sequence)
         self.update_main_duration()
         return {
@@ -2262,40 +1607,14 @@ class ProjectDocument:
             raise ToolError("item_index does not point to a removable transition.")
         tractor = self.id_map().get(entry.get("producer", ""))
         assert tractor is not None
-        nested_tracks = tractor.findall("track")
-        nested_transitions = tractor.findall("transition")
-        allowed_tags = {"property", "track", "transition"}
-        duration = self.item_duration(entry)
-        nested_durations = []
-        for item in nested_tracks:
-            nested_in = _clock_to_frames(item.get("in"), self.fps)
-            nested_out = _clock_to_frames(item.get("out"), self.fps)
-            nested_durations.append(
-                nested_out - (nested_in or 0) + 1 if nested_out is not None else None
-            )
-        signature_is_known = (
-            len(nested_tracks) == 2
-            and 1 <= len(nested_transitions) <= 2
-            and all(child.tag in allowed_tags for child in tractor)
-            and nested_tracks[0].get("producer") == sequence[index - 1].get("producer")
-            and nested_tracks[1].get("producer") == sequence[index + 1].get("producer")
-            and all(
-                _property(item, "a_track") == "0" and _property(item, "b_track") == "1"
-                for item in nested_transitions
-            )
-            and all(item_duration == duration for item_duration in nested_durations)
-        )
-        if not signature_is_known:
-            raise ToolError("The transition structure is not recognized.")
-        left, right = (
+        transitions.restore_cut(
+            tractor,
             sequence[index - 1],
             sequence[index + 1],
+            self.item_duration(entry),
+            self.fps,
         )
-        if left.tag != "entry" or right.tag != "entry":
-            raise ToolError("The transition does not have recognizable adjacent clips.")
-        left.set("out", nested_tracks[0].get("out", left.get("out", "0")))
-        right.set("in", nested_tracks[1].get("in", right.get("in", "0")))
-        sequence[index - 1 : index + 2] = [left, right]
+        del sequence[index]
         self.replace_sequence(track.playlist, sequence)
         self.root.remove(tractor)
         self.invalidate()
@@ -2319,145 +1638,36 @@ class ProjectDocument:
     @edit_operation(selector_field="item_index", item_ref_target="clip")
     def add_filter(self, operation: dict[str, object]) -> dict[str, object]:
         host = self._filter_host(operation)
-        service = operation.get("service")
-        if not isinstance(service, str) or not re.fullmatch(
-            r"[A-Za-z0-9_.:+-]+", service
-        ):
-            raise ToolError("Invalid filter service.")
-        filter_id = self.new_id("filter")
-        attrs = {"id": filter_id}
-        if "in_frame" in operation:
-            attrs["in"] = str(_int(operation["in_frame"], "in_frame", 0))
-        if "out_frame" in operation:
-            attrs["out"] = str(_int(operation["out_frame"], "out_frame", 0))
-        element = ET.Element("filter", attrs)
-        _set_property(element, "mlt_service", service)
-        shotcut_filter = operation.get("shotcut_filter")
-        if shotcut_filter:
-            _set_property(element, "shotcut:filter", shotcut_filter)
-        properties = operation.get("properties", {})
-        if not is_object(properties) or len(properties) > 200:
-            raise ToolError("properties must be an object with at most 200 properties.")
-        for name, value in properties.items():
-            if not isinstance(name, str) or not name:
-                raise ToolError("Invalid filter property name.")
-            if isinstance(value, (dict, list)):
-                raise ToolError(
-                    f"properties.{name} must be a scalar; animations use MLT strings."
-                )
-            _set_property(element, name, value)
+        element = filters.create(operation, self.new_id)
+        self._register_ids(element, self.id_map())
         host.append(element)
-        self.invalidate()
         return {
-            "filter_id": filter_id,
-            "service": service,
+            "filter_id": element.attrib["id"],
+            "service": operation["service"],
             "target": operation.get("target", "project"),
         }
 
     @edit_operation()
     def update_filter(self, operation: dict[str, object]) -> dict[str, object]:
         filter_id = operation.get("filter_id")
-        element = self.id_map().get(filter_id) if isinstance(filter_id, str) else None
-        if element is None or element.tag != "filter":
-            raise ToolError(f"Filter not found: {filter_id}")
-        if "enabled" in operation:
-            enabled = operation["enabled"]
-            if not isinstance(enabled, bool):
-                raise ToolError("enabled must be a boolean.")
-            _set_property(element, "disable", 0 if enabled else 1)
-        for attr, label in (("in_frame", "in"), ("out_frame", "out")):
-            if attr in operation:
-                element.set(label, str(_int(operation[attr], attr, 0)))
-        properties = operation.get("properties", {})
-        if not is_object(properties):
-            raise ToolError("properties must be an object.")
-        for name, value in properties.items():
-            if value is None:
-                _remove_property(element, name)
-            elif isinstance(value, (str, int, float, bool)):
-                _set_property(
-                    element,
-                    name,
-                    1 if value is True else 0 if value is False else value,
-                )
-            else:
-                raise ToolError(f"properties.{name} must be a scalar or null.")
+        element = filters.find(self.id_map(), filter_id)
+        filters.update(element, operation)
         return {"filter_id": filter_id, "updated": True}
 
     @edit_operation()
     def move_filter(self, operation: dict[str, object]) -> dict[str, object]:
-        filter_id = operation.get("filter_id")
-        element = self.id_map().get(filter_id) if isinstance(filter_id, str) else None
-        if element is None or element.tag != "filter":
-            raise ToolError(f"Filter not found: {filter_id}")
-        parent = next(
-            (node for node in self.root.iter() if element in list(node)), None
+        return filters.move(
+            self.root,
+            self.id_map(),
+            operation.get("filter_id"),
+            operation.get("before_filter_id"),
         )
-        if parent is None or parent.tag not in {
-            "producer",
-            "chain",
-            "playlist",
-            "tractor",
-        }:
-            raise ToolError("The filter is not attached to a supported filter host.")
-        filters = parent.findall("filter")
-        old_position = filters.index(element)
-        before_filter_id = operation.get("before_filter_id")
-        if before_filter_id is not None and not isinstance(before_filter_id, str):
-            raise ToolError("before_filter_id must be a string.")
-        if before_filter_id == filter_id:
-            return {
-                "filter_id": filter_id,
-                "moved": False,
-                "old_position": old_position,
-                "position": old_position,
-            }
-        before = (
-            self.id_map().get(before_filter_id)
-            if isinstance(before_filter_id, str)
-            else None
-        )
-        if before_filter_id is not None and (before is None or before.tag != "filter"):
-            raise ToolError(f"Filter not found: {before_filter_id}")
-        if before is not None and before not in filters:
-            raise ToolError("Both filters must belong to the same host.")
-        parent.remove(element)
-        remaining = parent.findall("filter")
-        if before is not None:
-            insertion_index = list(parent).index(before)
-        elif remaining:
-            insertion_index = list(parent).index(remaining[-1]) + 1
-        else:
-            insertion_index = next(
-                (
-                    index
-                    for index, child in enumerate(parent)
-                    if child.tag not in {"property", "properties"}
-                ),
-                len(parent),
-            )
-        parent.insert(insertion_index, element)
-        position = parent.findall("filter").index(element)
-        return {
-            "filter_id": filter_id,
-            "moved": True,
-            "old_position": old_position,
-            "position": position,
-            "host_id": parent.get("id"),
-        }
 
     @edit_operation()
     def remove_filter(self, operation: dict[str, object]) -> dict[str, object]:
         filter_id = operation.get("filter_id")
-        element = self.id_map().get(filter_id) if isinstance(filter_id, str) else None
-        if element is None or element.tag != "filter":
-            raise ToolError(f"Filter not found: {filter_id}")
-        parent = next(
-            (node for node in self.root.iter() if element in list(node)), None
-        )
-        if parent is None:
-            raise ToolError("The filter's XML parent was not found.")
-        parent.remove(element)
+        element = filters.find(self.id_map(), filter_id)
+        filters.parent_of(self.root, element).remove(element)
         self.invalidate()
         return {"filter_id": filter_id, "removed": True}
 
@@ -2495,43 +1705,7 @@ class ProjectDocument:
     def add_marker(self, operation: dict[str, object]) -> dict[str, object]:
         container = self.markers_container(create=True)
         assert container is not None
-        keys = [
-            int(item.get("name", "-1"))
-            for item in container.findall("properties")
-            if item.get("name", "").isdigit()
-        ]
-        key = max(keys, default=-1) + 1
-        marker = ET.SubElement(container, "properties", {"name": str(key)})
-        start = _int(operation.get("start_frame"), "start_frame", 0)
-        end = _int(operation.get("end_frame", start), "end_frame", start)
-        text = operation.get("text", f"Marker {key + 1}")
-        color = operation.get("color", "#00A0FF")
-        if (
-            not isinstance(text, str)
-            or not isinstance(color, str)
-            or not re.fullmatch(r"#[0-9A-Fa-f]{6}", color)
-        ):
-            raise ToolError("Invalid marker text or color.")
-        _set_property(marker, "text", text)
-        _set_property(marker, "start", _frames_to_clock(start, self.fps))
-        _set_property(marker, "end", _frames_to_clock(end, self.fps))
-        _set_property(marker, "color", color.upper())
-        return {"marker_id": str(key), "start_frame": start, "end_frame": end}
-
-    def _marker(self, marker_id: str) -> tuple[ET.Element, ET.Element]:
-        container = self.markers_container()
-        matches = (
-            [
-                item
-                for item in container.findall("properties")
-                if item.get("name") == marker_id
-            ]
-            if container is not None
-            else []
-        )
-        if len(matches) != 1 or container is None:
-            raise ToolError(f"Marker not found uniquely: {marker_id}")
-        return container, matches[0]
+        return markers.add(container, operation, self.fps)
 
     @edit_operation()
     def update_marker(self, operation: dict[str, object]) -> dict[str, object]:
@@ -2539,60 +1713,13 @@ class ProjectDocument:
         mutable = {"start_frame", "end_frame", "text", "color"}
         if not any(name in operation for name in mutable):
             raise ToolError("update_marker requires at least one field to change.")
-        _, marker = self._marker(marker_id)
-        raw_start = _property(marker, "start")
-        raw_end = _property(marker, "end")
-        retime = "start_frame" in operation or "end_frame" in operation
-        start = (
-            self._time(raw_start) if retime else _clock_to_frames(raw_start, self.fps)
-        )
-        end = self._time(raw_end) if retime else _clock_to_frames(raw_end, self.fps)
-        before = {
-            "text": _property(marker, "text"),
-            "start_frame": start,
-            "end_frame": end,
-            "color": _property(marker, "color"),
-        }
-        if retime:
-            point = end is None or end == start
-            start = _int(operation.get("start_frame", start or 0), "start_frame", 0)
-            end = _int(
-                operation.get("end_frame", start if point else end), "end_frame", 0
-            )
-            if end < start:
-                raise ToolError(
-                    "end_frame must be greater than or equal to start_frame."
-                )
-            _set_property(marker, "start", _frames_to_clock(start, self.fps))
-            _set_property(marker, "end", _frames_to_clock(end, self.fps))
-        if "text" in operation:
-            text = operation["text"]
-            if not isinstance(text, str):
-                raise ToolError("text must be a string.")
-            _set_property(marker, "text", text)
-        if "color" in operation:
-            color = operation["color"]
-            if not isinstance(color, str) or not re.fullmatch(
-                r"#[0-9A-Fa-f]{6}", color
-            ):
-                raise ToolError("color must use #RRGGBB.")
-            _set_property(marker, "color", color.upper())
-        return {
-            "marker_id": marker_id,
-            "updated": True,
-            "before": before,
-            "after": {
-                "text": _property(marker, "text"),
-                "start_frame": start,
-                "end_frame": end,
-                "color": _property(marker, "color"),
-            },
-        }
+        _, marker = markers.find(self.markers_container(), marker_id)
+        return markers.update(marker, operation, self.fps, self._time)
 
     @edit_operation()
     def remove_marker(self, operation: dict[str, object]) -> dict[str, object]:
         marker_id = str(operation.get("marker_id", ""))
-        container, marker = self._marker(marker_id)
+        container, marker = markers.find(self.markers_container(), marker_id)
         container.remove(marker)
         return {"marker_id": marker_id, "removed": True}
 
@@ -2600,7 +1727,7 @@ class ProjectDocument:
         self, operation: dict[str, object], start: int, duration: int
     ) -> None:
         if _boolean(operation.get("ripple_markers", False), "ripple_markers"):
-            self._shift_markers(start, -duration)
+            markers.shift(self.markers_container(), start, -duration, self._time)
         if _boolean(operation.get("ripple_subtitles", False), "ripple_subtitles"):
             first = round(start * 1000 / self.fps)
             stop = round((start + duration) * 1000 / self.fps)
@@ -2753,260 +1880,59 @@ class ProjectDocument:
             "colorspace": str(colorspace),
         }
 
-    def _semantic_filter(
-        self,
-        service: ET.Element,
-        *,
-        ownership_property: str,
-        mlt_service: str,
-        frame_in: int,
-        frame_out: int,
-        shotcut_filter: str | None = None,
-    ) -> ET.Element:
-        owned = [
-            element
-            for element in service.findall("filter")
-            if _property(element, ownership_property) == "1"
-        ]
-        if len(owned) > 1:
-            raise ToolError(
-                f"The clip contains multiple MCP-owned {mlt_service} filters."
+    def _apply_animation(
+        self, operation: dict[str, object], *, opacity_only: bool
+    ) -> tuple[clip_animation.Animation, dict[str, str | None]]:
+        track = self.find_track(operation.get("track"))
+        _, _, entry, frame_in, frame_out = self._regular_clip(
+            track, operation.get("item_index")
+        )
+        animation = clip_animation.compile_animation(
+            operation.get("opacity_keyframes" if opacity_only else "keyframes"),
+            frame_out - frame_in + 1,
+            operation.get("interpolation", "linear"),
+            opacity_only=opacity_only,
+        )
+        service = self.isolate_entry_service(entry)
+        if service.tag not in {"producer", "chain"}:
+            label = "opacity" if opacity_only else "animation"
+            raise ToolError(f"Clip {label} requires a producer or chain clip.")
+
+        def create_filter() -> ET.Element:
+            element = ET.SubElement(service, "filter", {"id": self.new_id("filter")})
+            self._register_ids(element, self.id_map())
+            return element
+
+        filter_ids = {
+            spec.channel: filters.write_animation(
+                service, spec, frame_in, frame_out, create_filter
             )
-        if owned:
-            element = owned[0]
-        else:
-            element = ET.Element("filter", {"id": self.new_id("filter")})
-            service.append(element)
-            self.invalidate()
-        element.set("in", str(frame_in))
-        element.set("out", str(frame_out))
-        _set_property(element, "mlt_service", mlt_service)
-        _set_property(element, ownership_property, 1)
-        if shotcut_filter is not None:
-            _set_property(element, "shotcut:filter", shotcut_filter)
-        _remove_property(element, "disable")
-        return element
-
-    @staticmethod
-    def _animation_separator(interpolation: object) -> tuple[str, str]:
-        separators = {"linear": "=", "discrete": "|=", "smooth": "~="}
-        if not isinstance(interpolation, str) or interpolation not in separators:
-            raise ToolError("interpolation must be linear, discrete, or smooth.")
-        return interpolation, separators[interpolation]
-
-    @staticmethod
-    def _percent(value: float) -> str:
-        rounded = round(value * 100, 10)
-        if abs(rounded) < 1e-10:
-            rounded = 0.0
-        return f"{rounded:g}%"
-
-    def _apply_transform_animation(
-        self,
-        service: ET.Element,
-        animation: _ClipAnimation,
-        separator: str,
-        frame_in: int,
-        frame_out: int,
-    ) -> str | None:
-        transform = self._semantic_filter(
-            service,
-            ownership_property="shotcut:mcpTransform",
-            mlt_service="affine",
-            shotcut_filter="affineSizePosition",
-            frame_in=frame_in,
-            frame_out=frame_out,
-        )
-        rectangles: list[str] = []
-        rotations: list[str] = []
-        for point in animation.points:
-            if point.transform is None:
-                raise AssertionError("validated transform animation lost its values")
-            center_x, center_y, scale, rotation = point.transform
-            left = center_x - scale / 2
-            top = center_y - scale / 2
-            rectangle = (
-                f"{self._percent(left)}/{self._percent(top)}:"
-                f"{self._percent(scale)}x{self._percent(scale)}"
-            )
-            rectangles.append(f"{point.frame}{separator}{rectangle}")
-            rotations.append(f"{point.frame}{separator}{rotation:g}")
-        _set_property(transform, "background", "color:#00000000")
-        _set_property(transform, "transition.threads", 0)
-        _set_property(transform, "transition.fill", 1)
-        _set_property(transform, "transition.distort", 0)
-        _set_property(transform, "transition.rect", ";".join(rectangles))
-        _set_property(transform, "transition.fix_rotate_x", ";".join(rotations))
-        return transform.get("id")
-
-    def _apply_opacity_animation(
-        self,
-        service: ET.Element,
-        animation: _ClipAnimation,
-        separator: str,
-        frame_in: int,
-        frame_out: int,
-    ) -> str | None:
-        opacity_filter = self._semantic_filter(
-            service,
-            ownership_property="shotcut:mcpOpacity",
-            mlt_service="brightness",
-            frame_in=frame_in,
-            frame_out=frame_out,
-        )
-        alpha = ";".join(
-            f"{point.frame}{separator}{point.opacity:g}"
-            for point in animation.points
-            if point.opacity is not None
-        )
-        _set_property(opacity_filter, "level", 1)
-        _set_property(opacity_filter, "alpha", alpha)
-        return opacity_filter.get("id")
-
-    def _apply_volume_animation(
-        self,
-        service: ET.Element,
-        animation: _ClipAnimation,
-        separator: str,
-        frame_in: int,
-        frame_out: int,
-    ) -> str | None:
-        volume_filter = self._semantic_filter(
-            service,
-            ownership_property="shotcut:mcpVolume",
-            mlt_service="volume",
-            shotcut_filter="audioGain",
-            frame_in=frame_in,
-            frame_out=frame_out,
-        )
-        level = ";".join(
-            f"{point.frame}{separator}{point.volume_db:g}"
-            for point in animation.points
-            if point.volume_db is not None
-        )
-        _set_property(volume_filter, "level", level)
-        return volume_filter.get("id")
+            for spec in animation.filters
+        }
+        return animation, filter_ids
 
     @edit_operation(selector_field="item_index")
     def animate_clip(self, operation: dict[str, object]) -> dict[str, object]:
         """Compile creative clip animation into owned Shotcut/MLT filters."""
 
-        track = self.find_track(operation.get("track"))
-        _, _, entry, frame_in, frame_out = self._regular_clip(
-            track, operation.get("item_index")
-        )
-        duration = frame_out - frame_in + 1
-        animation = _parse_clip_animation(operation.get("keyframes"), duration)
-
-        interpolation, separator = self._animation_separator(
-            operation.get("interpolation", "linear")
-        )
-        service = self.isolate_entry_service(entry)
-        if service.tag not in {"producer", "chain"}:
-            raise ToolError("Clip animation requires a producer or chain clip.")
-        filter_ids: dict[str, str | None] = {}
-        if animation.has_transform:
-            filter_ids["transform"] = self._apply_transform_animation(
-                service,
-                animation,
-                separator,
-                frame_in=frame_in,
-                frame_out=frame_out,
-            )
-        if animation.has_opacity:
-            filter_ids["opacity"] = self._apply_opacity_animation(
-                service,
-                animation,
-                separator,
-                frame_in=frame_in,
-                frame_out=frame_out,
-            )
-        if animation.has_volume:
-            filter_ids["volume"] = self._apply_volume_animation(
-                service,
-                animation,
-                separator,
-                frame_in=frame_in,
-                frame_out=frame_out,
-            )
+        animation, filter_ids = self._apply_animation(operation, opacity_only=False)
         return {
             "animated": True,
             "channels": list(filter_ids),
             "filter_ids": filter_ids,
-            "keyframe_count": len(animation.points),
-            "interpolation": interpolation,
+            "keyframe_count": animation.keyframe_count,
+            "interpolation": animation.interpolation,
         }
 
     @edit_operation(selector_field="item_index")
     def set_clip_opacity(self, operation: dict[str, object]) -> dict[str, object]:
-        track = self.find_track(operation.get("track"))
-        _, _, entry, frame_in, frame_out = self._regular_clip(
-            track, operation.get("item_index")
-        )
-        animation = _parse_clip_animation(
-            operation.get("opacity_keyframes"), frame_out - frame_in + 1
-        )
-        if not animation.has_opacity:
-            raise ToolError("Every opacity keyframe requires opacity.")
-        interpolation, separator = self._animation_separator(
-            operation.get("interpolation", "linear")
-        )
-        service = self.isolate_entry_service(entry)
-        if service.tag not in {"producer", "chain"}:
-            raise ToolError("Clip opacity requires a producer or chain clip.")
-        filter_id = self._apply_opacity_animation(
-            service, animation, separator, frame_in, frame_out
-        )
+        animation, filter_ids = self._apply_animation(operation, opacity_only=True)
         return {
             "opacity_updated": True,
-            "filter_id": filter_id,
-            "keyframe_count": len(animation.points),
-            "interpolation": interpolation,
+            "filter_id": filter_ids["opacity"],
+            "keyframe_count": animation.keyframe_count,
+            "interpolation": animation.interpolation,
         }
-
-    @staticmethod
-    def _mapped_source_interval(
-        source_in: int, source_out: int, start: float, end: float, *, forward: bool
-    ) -> tuple[int, int]:
-        first = math.floor(start + 1e-9)
-        stop = math.ceil(end - 1e-9)
-        if forward:
-            return source_in + first, min(source_out, source_in + stop - 1)
-        return max(source_in, source_out + 1 - stop), source_out - first
-
-    def _timewarp_source_range(
-        self, service: ET.Element, frame_in: int, frame_out: int
-    ) -> tuple[int, int, int]:
-        try:
-            source_in, source_out, length = (
-                int(_property(service, f"shotcut:mcpOriginal{name}") or "")
-                for name in ("In", "Out", "Length")
-            )
-            speed = float(_property(service, "warp_speed") or "")
-            if not (
-                0 <= source_in <= source_out < length and 0.05 <= abs(speed) <= 100
-            ):
-                raise ValueError
-            origin = source_in if speed > 0 else length - 1 - source_out
-            mapped_in = math.floor(origin / abs(speed))
-            mapped_stop = mapped_in + math.ceil(
-                (source_out - source_in + 1) / abs(speed)
-            )
-            if not mapped_in <= frame_in <= frame_out < mapped_stop:
-                raise ValueError
-        except (ValueError, OverflowError) as exc:
-            raise ToolError(
-                "Cannot determine the original source interval for this timewarp. "
-                "Restore or reinsert the original clip before changing its speed."
-            ) from exc
-        first, last = self._mapped_source_interval(
-            source_in,
-            source_out,
-            (frame_in - mapped_in) * abs(speed),
-            (frame_out - mapped_in + 1) * abs(speed),
-            forward=speed > 0,
-        )
-        return first, last, length
 
     @edit_operation(selector_field="item_index")
     def set_clip_speed(self, operation: dict[str, object]) -> dict[str, object]:
@@ -3039,8 +1965,8 @@ class ProjectDocument:
         if not original_resource:
             raise ToolError("The clip does not expose a timewarp-compatible resource.")
         if current_service == "timewarp":
-            original_in, original_out, original_length = self._timewarp_source_range(
-                service, frame_in, frame_out
+            original_in, original_out, original_length = (
+                clip_speed.timewarp_source_range(service, frame_in, frame_out)
             )
         else:
             original_in, original_out = frame_in, frame_out
@@ -3069,10 +1995,9 @@ class ProjectDocument:
         _set_property(service, "warp_pitch", 1 if pitch else 0)
         _set_property(service, "mlt_service", "timewarp")
         warped_length = max(1, math.ceil(original_length / abs(speed)))
-        origin = original_in if speed > 0 else original_length - 1 - original_out
-        warped_in = math.floor(origin / abs(speed))
-        duration = max(1, math.ceil((original_out - original_in + 1) / abs(speed)))
-        warped_out = warped_in + duration - 1
+        warped_in, warped_out = clip_speed.timewarp_range(
+            original_in, original_out, original_length, speed
+        )
         service.set("in", "0")
         service.set("out", str(warped_length - 1))
         _set_property(service, "length", warped_length)
@@ -3083,107 +2008,10 @@ class ProjectDocument:
             "speed_updated": True,
             "speed": speed,
             "pitch_compensation": pitch,
-            "duration_frames": duration,
+            "duration_frames": warped_out - warped_in + 1,
             "in_frame": warped_in,
             "out_frame": warped_out,
         }
-
-    @staticmethod
-    def _speed_map_distance(frames: int, keyframes: list[tuple[int, float]]) -> float:
-        """Sum per-frame speeds, matching MLT's discrete timeremap integration."""
-
-        distance = 0.0
-        for (start, speed), (end, next_speed) in itertools.pairwise(keyframes):
-            speed = abs(speed)
-            next_speed = abs(next_speed)
-            count = min(max(0, frames - start), end - start)
-            slope = (next_speed - speed) / (end - start)
-            distance += count * speed + slope * count * (count - 1) / 2
-            if frames <= end:
-                return distance
-        start, speed = keyframes[-1]
-        return distance + max(0, frames - start) * abs(speed)
-
-    @classmethod
-    def _speed_map_duration(
-        cls, source_frames: int, keyframes: list[tuple[int, float]], *, forward: bool
-    ) -> int:
-        low, high = (
-            1,
-            math.ceil(source_frames / min(abs(speed) for _, speed in keyframes)),
-        )
-        while low < high:
-            middle = (low + high) // 2
-            distance = cls._speed_map_distance(middle, keyframes)
-            past_end = (
-                distance + 1e-9 >= source_frames
-                if forward
-                else distance > source_frames - 1 + 1e-9
-            )
-            if past_end:
-                high = middle
-            else:
-                low = middle + 1
-        return low
-
-    def _speed_map_source_range(
-        self, service: ET.Element, link: ET.Element, frame_in: int, frame_out: int
-    ) -> tuple[int, int]:
-        """Recover the selected source interval after entry-only trims or splits.
-
-        Persisted source bounds preserve the partial last frame across replacements.
-        A legacy or externally changed map lacks that evidence: never guess a range.
-        """
-
-        try:
-            source_in, source_out, mapped_in, mapped_out = (
-                int(_property(link, f"shotcut:mcp{name}") or "")
-                for name in ("SourceIn", "SourceOut", "MapIn", "MapOut")
-            )
-            serialized = _property(link, "speed_map") or ""
-            if not serialized or serialized != _property(link, "shotcut:mcpSpeedMap"):
-                raise ValueError("unowned speed map")
-            if not (
-                0 <= source_in <= source_out
-                and mapped_in <= frame_in <= frame_out <= mapped_out
-            ):
-                raise ValueError("selection outside the mapped interval")
-            if (
-                _clock_to_frames(service.get("in"), self.fps),
-                _clock_to_frames(service.get("out"), self.fps),
-            ) != (0, mapped_out) or (
-                _clock_to_frames(link.get("in"), self.fps),
-                _clock_to_frames(link.get("out"), self.fps),
-            ) != (mapped_in, mapped_out):
-                raise ValueError("changed mapping origin")
-            points = [item.split("=") for item in serialized.split(";")]
-            if not 2 <= len(points) <= 64:
-                raise ValueError("invalid map")
-            previous = [(int(frame), float(speed)) for frame, speed in points]
-            if (
-                previous[0][0] != 0
-                or any(
-                    not math.isfinite(speed)
-                    or not 0.01 <= abs(speed) <= 100
-                    or (speed > 0) != (previous[0][1] > 0)
-                    for _, speed in previous
-                )
-                or any(a[0] >= b[0] for a, b in itertools.pairwise(previous))
-            ):
-                raise ValueError("invalid map")
-        except (ValueError, TypeError) as exc:
-            raise ToolError(
-                "The existing speed map has no trustworthy original source range. "
-                "Restore the source clip from a backup or reinsert it before replacing its map.",
-                code="speed_map_source_range_unknown",
-                recommended_action="restore_source_clip_before_replacing_speed_map",
-                recommended_tool="list_project_backups",
-            ) from exc
-        start = self._speed_map_distance(frame_in - mapped_in, previous)
-        end = self._speed_map_distance(frame_out - mapped_in + 1, previous)
-        return self._mapped_source_interval(
-            source_in, source_out, start, end, forward=previous[0][1] > 0
-        )
 
     @edit_operation(selector_field="item_index")
     def set_clip_speed_map(self, operation: dict[str, object]) -> dict[str, object]:
@@ -3192,31 +2020,7 @@ class ProjectDocument:
             track, operation.get("item_index")
         )
         self._check_splice(sequence, index, index + 1)
-        raw_keyframes = operation.get("keyframes")
-        if not is_array(raw_keyframes) or not 2 <= len(raw_keyframes) <= 64:
-            raise ToolError("keyframes must contain between 2 and 64 points.")
-        keyframes: list[tuple[int, float]] = []
-        for index, raw in enumerate(raw_keyframes):
-            if not is_object(raw):
-                raise ToolError(f"keyframes[{index}] must be an object.")
-            frame = _int(raw.get("frame"), f"keyframes[{index}].frame", 0)
-            speed = _number(raw.get("speed"), f"keyframes[{index}].speed")
-            if not 0.01 <= abs(speed) <= 100:
-                raise ToolError(
-                    f"keyframes[{index}].speed must be between -100 and -0.01 "
-                    "or 0.01 and 100."
-                )
-            if keyframes and frame <= keyframes[-1][0]:
-                raise ToolError("Speed-map frames must be strictly increasing.")
-            keyframes.append((frame, speed))
-        if keyframes[0][0] != 0:
-            raise ToolError("The first speed-map keyframe must be at frame 0.")
-        forward = keyframes[0][1] > 0
-        if any((speed > 0) != forward for _, speed in keyframes[1:]):
-            raise ToolError(
-                "All speed-map keyframes must use the same playback direction; "
-                "zero-crossing maps are not supported."
-            )
+        keyframes = clip_speed.parse_keyframes(operation.get("keyframes"))
         image_mode = operation.get("image_mode", "blend")
         if image_mode not in {"blend", "nearest"}:
             raise ToolError("image_mode must be blend or nearest.")
@@ -3244,8 +2048,8 @@ class ProjectDocument:
             service.tag = "chain"
         if timeremap_links:
             link = timeremap_links[0]
-            frame_in, frame_out = self._speed_map_source_range(
-                service, link, frame_in, frame_out
+            frame_in, frame_out = clip_speed.speed_map_source_range(
+                service, link, frame_in, frame_out, self.fps
             )
         else:
             link = ET.Element("link", {"id": self.new_id("link")})
@@ -3260,26 +2064,9 @@ class ProjectDocument:
         _set_property(link, "speed_map", serialized)
         _set_property(link, "image_mode", image_mode)
         _set_property(link, "pitch", 1 if pitch else 0)
-        source_frames = frame_out - frame_in + 1
-        duration = self._speed_map_duration(source_frames, keyframes, forward=forward)
-        if (
-            not forward
-            and frame_out - self._speed_map_distance(duration - 1, keyframes) <= 1e-9
-        ):
-            raise ToolError(
-                "This reverse speed map reaches source frame zero, where the tested MLT "
-                "timeremap can return an invalid frame due to floating-point integration. "
-                "Use set_clip_speed for constant reversal, or select a source range above zero.",
-                code="speed_map_reverse_boundary_unsupported",
-                recommended_action="use_constant_speed_or_select_source_range_above_zero",
-                recommended_tool="shotcut_capabilities",
-            )
-        if keyframes[-1][0] >= duration:
-            raise ToolError(
-                "A speed-map keyframe lies beyond the resulting clip duration."
-            )
-        mapped_in = frame_in if forward else frame_out
-        mapped_out = mapped_in + duration - 1
+        mapped_in, mapped_out, direction = clip_speed.speed_map_range(
+            frame_in, frame_out, keyframes
+        )
         # MLT integrates speed_map relative to the link's own in point.
         # The chain's in point alone does not anchor reverse playback.
         link.set("in", str(mapped_in))
@@ -3302,80 +2089,16 @@ class ProjectDocument:
         self.update_main_duration()
         return {
             "speed_map_updated": True,
-            "duration_frames": duration,
+            "duration_frames": mapped_out - mapped_in + 1,
             "keyframe_count": len(keyframes),
             "image_mode": image_mode,
             "pitch_compensation": pitch,
-            "playback_direction": "forward" if forward else "reverse",
+            "playback_direction": direction,
         }
 
     @edit_operation()
     def relink_media(self, operation: dict[str, object]) -> dict[str, object]:
-        old = operation.get("from")
-        new = operation.get("to")
-        if not isinstance(old, str) or not isinstance(new, str):
-            raise ToolError("from and to must be strings.")
-        new_path = _media_path(new)
-        if not new_path.exists():
-            raise ToolError(f"New resource not found: {new_path}")
-        match_basename = _boolean(
-            operation.get("match_basename", False), "match_basename"
-        )
-        allow_multiple = _boolean(
-            operation.get("allow_multiple", False), "allow_multiple"
-        )
-        matches = [
-            reference
-            for reference in resource_references(self.root)
-            if reference.decoded_value == old
-            or (
-                match_basename
-                and Path(reference.decoded_value).name.casefold() == old.casefold()
-            )
-        ]
-        if not matches:
-            raise ToolError(f"No resource matches {old!r}.")
-        if match_basename and len(matches) > 1 and not allow_multiple:
-            raise ToolError(
-                f"The basename {old!r} matches {len(matches)} resources; "
-                "use the full path or allow_multiple=true."
-            )
-        digest = shotcut_file_hash(new_path)
-        expected_hash = operation.get("expected_hash")
-        if expected_hash is not None and (
-            not isinstance(expected_hash, str)
-            or digest.casefold() != expected_hash.casefold()
-        ):
-            raise ToolError(
-                "The replacement no longer matches the diagnosed Shotcut hash.",
-                code="relink_hash_changed",
-                recommended_tool="diagnose_missing_media",
-                recommended_action="repeat_missing_media_search",
-            )
-        normalized = str(new_path).replace("\\", "/")
-        owners: dict[int, ET.Element] = {}
-        for reference in matches:
-            reference.replace_path(normalized)
-            if (
-                reference.name == "warp_resource"
-                and _property(reference.owner, "shotcut:mcpOriginalResource")
-                is not None
-            ):
-                _set_property(
-                    reference.owner, "shotcut:mcpOriginalResource", normalized
-                )
-            owners[id(reference.owner)] = reference.owner
-        for owner in owners.values():
-            _set_property(owner, "shotcut:hash", digest)
-            _set_property(owner, "shotcut:caption", new_path.name)
-            for name in ("audio_index", "video_index", "astream", "vstream"):
-                _remove_property(owner, name)
-        return {
-            "relinked": len(matches),
-            "owners_updated": len(owners),
-            "to": str(new_path),
-            "shotcut_hash": digest,
-        }
+        return producers.relink(self.root, operation)
 
     @edit_operation()
     def set_profile(self, operation: dict[str, object]) -> dict[str, object]:
@@ -3436,7 +2159,7 @@ class ProjectDocument:
             progressive = _boolean(operation["progressive"], "progressive")
             profile.set("progressive", "1" if progressive else "0")
         self._fps = None
-        self._append_durations.clear()
+        self._track_durations.clear()
         geometry = {"width", "height", "sample_aspect_num", "sample_aspect_den"}
         if geometry.intersection(operation) and not {
             "display_aspect_num",

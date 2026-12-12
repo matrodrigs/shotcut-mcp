@@ -3,6 +3,9 @@ from __future__ import annotations
 import math
 from collections import Counter
 
+from .edit_values import boolean as _boolean
+from .edit_values import integer as _int
+from .edit_values import number as _number
 from .errors import ConflictError, ToolError
 from .platform import expand_path, timeline_silences
 from .project import (
@@ -11,7 +14,6 @@ from .project import (
     check_project_revision,
     preview_edit_operations,
 )
-from .project_document import _boolean, _int, _number
 from .project_snapshot import project_resources
 from .storage import staged_file
 
