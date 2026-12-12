@@ -270,7 +270,10 @@ h3, summary { letter-spacing: -.025em; font-size: clamp(1.12rem, 1.51vw, 1.49rem
 .inline { font-weight: 610; margin-top: 32px; letter-spacing: -.015em }
 .inline .i { width: 18px; height: 18px; color: var(--orange); stroke-width: 2.2 }
 .inline span { font: .8rem var(--mono); color: var(--copy); margin-left: 3px }
-#workflow, #faq { align-items: center }
+#workflow { align-items: center }
+@media (min-width: 901px) {
+  #faq h2 { align-self: start; margin-top: var(--faq-offset, 0) }
+}
 .steps { counter-reset: item; list-style-type: none; padding-left: 44px }
 .steps li { margin-top: 28px; position: relative }
 .steps li::before { counter-increment: item; content: counter(item,decimal-leading-zero); position: absolute; left: -44px; top: 3px; font: 500 .95rem var(--mono); color: var(--orange) }

@@ -278,6 +278,21 @@
     }
   });
 
+  if ("ResizeObserver" in window) {
+    const title = $("#faq h2");
+    const questions = $$("#faq summary");
+    const resize = new ResizeObserver(() => {
+      const closedHeight = questions.reduce((height, question) => {
+        const border = getComputedStyle(question.parentElement).borderBottomWidth;
+        return height + question.getBoundingClientRect().height + parseFloat(border);
+      }, 0);
+      const offset = (closedHeight - title.getBoundingClientRect().height) / 2;
+      title.style.setProperty("--faq-offset", Math.max(0, offset) + "px");
+    });
+    resize.observe(title);
+    for (const question of questions) resize.observe(question);
+  }
+
   for (const button of $$(".copy")) {
     const label = button.querySelector("span");
     const target = button.parentElement.querySelector("code, blockquote");

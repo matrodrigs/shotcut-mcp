@@ -25,15 +25,26 @@ async page => {
     }
   }
 
-  await page.setViewportSize({ width: 1920, height: 1080 });
-  for (const expanded of [false, true]) {
-    if (expanded) await page.locator("#faq summary").first().click();
-    const [title, list] = await page.locator("#faq > *").evaluateAll(elements =>
-      elements.map(element => element.getBoundingClientRect().toJSON())
-    );
-    const offset = title.top + title.height / 2 - list.top - list.height / 2;
-    if (title.height >= list.height || Math.abs(offset) > 1) {
-      throw new Error(`FAQ heading is not centered (expanded: ${expanded})`);
+  const questions = page.locator("#faq summary");
+  const layout = () => page.locator("#faq > *").evaluateAll(elements =>
+    elements.map(element => element.getBoundingClientRect().toJSON())
+  );
+  for (const width of [1920, 901, 390]) {
+    await page.setViewportSize({ width, height: 1080 });
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const [title, list] = await layout();
+    const top = title.top - list.top;
+    if (width === 390) {
+      if (title.bottom > list.top) throw new Error("FAQ heading overlaps the questions");
+    } else if (top <= 0 || Math.abs(top + (title.height - list.height) / 2) > 1) {
+      throw new Error(`FAQ heading is not centered at ${width}px`);
+    }
+    for (const index of [0, 2, 0, 2]) {
+      await questions.nth(index).click();
+      const [heading, answers] = await layout();
+      if (Math.abs(heading.top - answers.top - top) > 1) {
+        throw new Error(`FAQ heading moved at ${width}px`);
+      }
     }
   }
 }
