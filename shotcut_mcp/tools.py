@@ -7,20 +7,29 @@ from pathlib import Path
 from typing import TypedDict
 
 from . import MLT_VERSION, MLT_VERSION_FAMILY, SHOTCUT_VERSION, TESTED_RUNTIME_STACKS
-from .edit_contracts import (
+from .contracts.edit_contracts import (
     OP_NAMES,
     OPERATION_CATALOG,
     OPERATION_FIELD_SCHEMAS,
     initial_item_schema,
     operation_details,
 )
-from .edit_contracts import (
+from .contracts.edit_contracts import (
     OPERATION_EXAMPLES as OPERATION_EXAMPLES,
 )
-from .edit_contracts import (
+from .contracts.edit_contracts import (
     validate_tool_arguments as validate_tool_arguments,
 )
+from .contracts.result_schemas import (
+    OUTPUT_SCHEMAS,
+    clone_schema,
+    structured_output_schema,
+)
+from .contracts.result_schemas import (
+    PROJECT_COMMIT_FIELDS as PROJECT_COMMIT_FIELDS,
+)
 from .errors import ToolError
+from .media.silence import plan_silence_cuts
 from .platform import (
     analyze_media_quality,
     compatibility_doctor,
@@ -51,7 +60,7 @@ from .project import (
     validate_project,
 )
 from .protocol import JsonSchema, report_progress
-from .render import (
+from .rendering.render import (
     RENDER_PRESETS,
     cancel_render,
     list_render_jobs,
@@ -59,15 +68,6 @@ from .render import (
     render_status,
     start_render,
 )
-from .result_schemas import (
-    OUTPUT_SCHEMAS,
-    clone_schema,
-    structured_output_schema,
-)
-from .result_schemas import (
-    PROJECT_COMMIT_FIELDS as PROJECT_COMMIT_FIELDS,
-)
-from .silence import plan_silence_cuts
 
 _ToolRequired = TypedDict(
     "_ToolRequired",

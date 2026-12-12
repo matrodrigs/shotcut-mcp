@@ -182,7 +182,7 @@ class ReleaseBundleTests(unittest.TestCase):
             with zipfile.ZipFile(result["artifact"]) as bundle:
                 bundle.extractall(extracted)
             # Fail before render_worker.main can record job metadata.
-            (extracted / "shotcut_mcp/render_worker.py").write_text(
+            (extracted / "shotcut_mcp/rendering/render_worker.py").write_text(
                 "raise RuntimeError('x' * 20000 + ' bootstrap failure sentinel')\n",
                 encoding="utf-8",
             )

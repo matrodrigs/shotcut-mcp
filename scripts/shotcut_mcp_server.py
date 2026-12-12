@@ -17,8 +17,11 @@ if str(PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT))
 
 from shotcut_mcp.errors import ToolError  # noqa: E402
+from shotcut_mcp.infrastructure.processes import (  # noqa: E402
+    ClientDiagnostics,
+    client_stdio,
+)
 from shotcut_mcp.platform import compatibility_doctor, status  # noqa: E402
-from shotcut_mcp.processes import ClientDiagnostics, client_stdio  # noqa: E402
 from shotcut_mcp.protocol import is_array, is_object  # noqa: E402
 from shotcut_mcp.server import (  # noqa: E402
     LATEST_PROTOCOL_VERSION,

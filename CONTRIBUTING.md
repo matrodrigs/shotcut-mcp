@@ -16,14 +16,16 @@ Use the interpreter verified by the [installation check](docs/installation.md#ve
 
 The shared runner checks types, formatting, dead code, tests, and release contracts. On Windows it uses a temporary drive alias to exercise canonical paths. Real Shotcut integration is opt-in locally and required by CI; use temporary media and outputs.
 
+Group tests under `tests/contracts/`, `tests/editing/`, `tests/infrastructure/`, `tests/media/` or `tests/rendering/`. Keep checks that span the server, packaging or compatibility at the root of `tests/`. Include `__init__.py` in each test package so `unittest` discovers nested suites. To run a single domain from the repository root, use `python -B -m unittest discover -s tests/editing -t . -v`.
+
 Tests should exercise public interfaces and observable outcomes. Name them for the domain seam they cover, and add a failing regression test before each bug fix. Static website checks verify local assets and anchor targets; CSS source snippets do not establish rendered layout behavior.
 
-The [real integration command](AGENTS.md#before-finishing) discovers the main workflow, timeline and preview suites. On macOS or Linux use `SHOTCUT_MCP_INTEGRATION=1 python -B -m unittest discover -s tests -p 'test_*integration.py' -v`. The versioned pre-push hook runs the ordinary checks. Its interpreter must have the development dependencies installed.
+The [real integration command](AGENTS.md#before-finishing) discovers the main workflow, timeline, preview and rendering suites. On macOS or Linux use `SHOTCUT_MCP_INTEGRATION=1 python -B -m unittest discover -s tests -t . -p 'test_*integration.py' -v`. The versioned pre-push hook runs the ordinary checks. Its interpreter must have the development dependencies installed.
 
 ## Changing a tool
 
 1. Identify a distinct user task. Keep the normal saved-project and creation routes early in `initialize.instructions`. Describe the intended result in the user's language, distinguish proposed choices from inspected footage, and leave ordinary creative decisions within the brief to the model.
-2. Update the handler and input schema in `tools.py`, operation examples and field constraints in `edit_contracts.py`, and output alternatives in `result_schemas.py`. Describe every public parameter, including nested fields, units, defaults, selector provenance, revisions, output paths and authorization. Keep operation names and selectors aligned with `project_document.py`.
+2. Update the handler and input schema in `tools.py`, operation examples and field constraints in `contracts/edit_contracts.py`, and output alternatives in `contracts/result_schemas.py`. Describe every public parameter, including nested fields, units, defaults, selector provenance, revisions, output paths and authorization. Keep operation names and selectors aligned with `editing/project_document.py`.
 3. Check examples against the published schema and exercise accepted and rejected calls through MCP. Test the four negotiated revisions, pagination, actionable errors and recovery. Show a bounded managed preview for visual requests. Never inline arbitrary caller-selected paths.
 4. Align capability guidance, [README](README.md), [reference](docs/reference.md#mcp-tools), [specification](docs/spec.md), plugin prompts and [changelog](CHANGELOG.md). Keep the full workflow in server guidance and limit the Codex starter prompts to three single lines of up to 128 characters each.
 5. Run `python -B scripts/check_release.py --sync-tool-contracts` to update the manifest and website tool counts. Inspect the generated diff and run the shared checks. Refresh the [installation guide](docs/installation.md) for setup changes and [SECURITY.md](SECURITY.md) for changes to trust boundaries.

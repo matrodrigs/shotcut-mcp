@@ -15,11 +15,46 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 
-from . import render
-from .edit_values import boolean as _boolean
-from .edit_values import integer as _int
+from .editing.edit_values import boolean as _boolean
+from .editing.edit_values import integer as _int
+from .editing.project_document import (
+    BACKGROUND_ID,
+    EDIT_OPERATION_CONTRACTS,
+    MAIN_BIN_IDS,
+    MAX_OPERATIONS,
+    SEQUENCE_TAGS,
+    EditOperationContract,
+    TrackRef,
+    project_revision,
+)
+from .editing.project_document import (
+    ProjectDocument as MltProjectDocument,
+)
+from .editing.project_snapshot import (
+    ProjectSnapshot,
+    build_project_snapshot,
+    project_markers,
+    project_requirements,
+    project_resources,
+    project_snapshot_page,
+    summarize_changes,
+    timeline_timing,
+)
 from .errors import ConflictError, RequestCancelled, ToolError
-from .missing_media import MediaProbeError, diagnose_missing_resources
+from .infrastructure.storage import (
+    OutputTransaction,
+    file_revision,
+    fsync_directory,
+    is_project_backup,
+    list_project_backups,
+    managed_preview_path,
+    preserve_posix_mode,
+    project_lock,
+    publish_new_file,
+    staged_file,
+    write_project_backup,
+)
+from .media.missing_media import MediaProbeError, diagnose_missing_resources
 from .platform import (
     enforce_project_resource_policy,
     expand_path,
@@ -33,29 +68,6 @@ from .platform import (
 from .platform import (
     render_contact_sheet as _render_contact_sheet,
 )
-from .project_document import (
-    BACKGROUND_ID,
-    EDIT_OPERATION_CONTRACTS,
-    MAIN_BIN_IDS,
-    MAX_OPERATIONS,
-    SEQUENCE_TAGS,
-    EditOperationContract,
-    TrackRef,
-    project_revision,
-)
-from .project_document import (
-    ProjectDocument as MltProjectDocument,
-)
-from .project_snapshot import (
-    ProjectSnapshot,
-    build_project_snapshot,
-    project_markers,
-    project_requirements,
-    project_resources,
-    project_snapshot_page,
-    summarize_changes,
-    timeline_timing,
-)
 from .protocol import (
     cancellation_requested,
     is_array,
@@ -63,23 +75,11 @@ from .protocol import (
     is_text_array,
     report_progress,
 )
-from .render import render_review_clip
-from .storage import (
-    OutputTransaction,
-    file_revision,
-    fsync_directory,
-    is_project_backup,
-    list_project_backups,
-    managed_preview_path,
-    preserve_posix_mode,
-    project_lock,
-    publish_new_file,
-    staged_file,
-    write_project_backup,
-)
+from .rendering import render
+from .rendering.render import render_review_clip
 
 if TYPE_CHECKING:
-    from .media import MediaSummary
+    from .media.analysis import MediaSummary
 
 
 Chapter = TypedDict(

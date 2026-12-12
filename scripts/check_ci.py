@@ -112,6 +112,8 @@ def run_test_checks() -> None:
                 "discover",
                 "-s",
                 "tests",
+                "-t",
+                ".",
                 "-v",
             ],
             env={

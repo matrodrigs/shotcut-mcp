@@ -19,7 +19,7 @@ def main() -> int:
     # Keep diagnostics available even when importing the worker itself fails.
     diagnostic_path = sys.argv.pop()
     try:
-        from shotcut_mcp.render_worker import main as worker_main
+        from shotcut_mcp.rendering.render_worker import main as worker_main
 
         return worker_main()
     except Exception:

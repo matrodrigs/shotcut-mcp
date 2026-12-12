@@ -12,7 +12,7 @@ from unittest.mock import patch
 from shotcut_mcp import platform
 from shotcut_mcp.errors import RequestCancelled, ToolError
 from shotcut_mcp.protocol import request_cancellation, request_progress
-from tests.preview_fixture import write_preview_project
+from tests.media.preview_fixture import write_preview_project
 
 
 class PlatformFeatureTests(unittest.TestCase):

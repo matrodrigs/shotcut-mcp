@@ -60,4 +60,4 @@ jobs:
           SHOTCUT_MCP_INTEGRATION: '1'
           SHOTCUT_MCP_EXPECTED_SHOTCUT: ${{ matrix.shotcut }}
           SHOTCUT_MCP_EXPECTED_MLT: ${{ matrix.mlt }}
-        run: python -B -m unittest discover -s tests -p "test_*integration.py" -v
+        run: python -B -m unittest discover -s tests -t . -p "test_*integration.py" -v

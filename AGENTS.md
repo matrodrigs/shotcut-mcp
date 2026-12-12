@@ -10,17 +10,21 @@ These instructions apply throughout the repository unless a nearer `AGENTS.md` a
 
 | When changing | Start in `shotcut_mcp/` | Verify through |
 | --- | --- | --- |
-| Timeline, SRT or read projections | `project_document.py`, `subtitles.py`, `project_snapshot.py` | Plan, save, reopen and inspect a temporary project |
-| Project writes and recovery | `project.py`, `storage.py`, `path_policy.py` | Revision conflicts, backup ownership and unchanged targets on failure |
-| Media, previews or external programs | `media.py`, `platform.py`, `processes.py` | Real decoded frames, audio and cancellation |
-| Rendering and delivery | `render.py`, `render_jobs.py`, `render_worker.py` | Completed, interrupted and replaced outputs through `render_status` |
-| Client protocol and tools | `server.py`, `protocol.py`, `tools.py`, `edit_contracts.py`, `result_schemas.py` | Negotiated `tools/list`, focused capabilities and `tools/call` |
+| Timeline, SRT or read projections | `editing/project_document.py`, `editing/playlist.py`, `editing/subtitles.py`, `editing/project_snapshot.py` | Plan, save, reopen and inspect a temporary project |
+| Track layout and transitions | `editing/track_layout.py`, `editing/transitions.py` | Reorder tracks, reopen and verify routing and clip ranges |
+| Media sources, filters and markers | `editing/producers.py`, `editing/filters.py`, `editing/markers.py` | Verify shared clips, filter order, marker boundaries and unknown XML after reopening |
+| Project writes and recovery | `project.py`, `infrastructure/storage.py`, `infrastructure/path_policy.py` | Revision conflicts, backup ownership and unchanged targets on failure |
+| Media, previews or external programs | `media/analysis.py`, `platform.py`, `infrastructure/processes.py` | Real decoded frames, audio and cancellation |
+| Rendering and delivery | `rendering/render.py`, `rendering/render_jobs.py`, `rendering/render_worker.py` | Completed, interrupted and replaced outputs through `render_status` |
+| Client protocol and tools | `server.py`, `protocol.py`, `tools.py`, `contracts/edit_contracts.py`, `contracts/result_schemas.py` | Negotiated `tools/list`, focused capabilities and `tools/call` |
+
+Place domain tests in the matching subpackage of `tests/`. Keep cross-domain tests at its root. Use `python -B -m unittest discover -s tests/editing -t . -v` for a focused editing check.
 
 ## Preserve user data
 
 - Validate the complete candidate with MLT before replacement. Under lock, recheck the revision after validation and again after backup. Use sibling staging, `fsync` where supported and atomic promotion. Preserve earlier targets on failure. Isolate backups by canonical project identity and accept only store-owned names.
 - Preserve unknown XML. Reject duplicate IDs and ambiguous roots. Clone shared producers before clip-local changes. Reject media replacement next to transitions and retain the entry range. Marker ends are exclusive. Reject empty ranges and subtract one for MLT consumer `out`.
-- Authorize every data path through `path_policy.py` and enforce network policy on project resources. Executable discovery is separate. Keep consumers single-file safe unless the administrator opts in. Launch argument lists without a shell through `processes.py` and terminate process groups on timeout or cancellation.
+- Authorize every data path through `infrastructure/path_policy.py` and enforce network policy on project resources. Executable discovery is separate. Keep consumers single-file safe unless the administrator opts in. Launch argument lists without a shell through `infrastructure/processes.py` and terminate process groups on timeout or cancellation.
 - Keep MCP stdout newline-delimited UTF-8 JSON-RPC. Use stderr for diagnostics. Never reply to notifications. Preserve version gates, token-scoped increasing progress and bounded inputs, work, caches, logs, diffs and responses. Follow [protocol rules](docs/spec.md#protocol-and-tool-contracts).
 
 ## Public changes
@@ -41,7 +45,7 @@ For changes to generation, MLT validation, preview, rendering, media analysis, e
 
 ```powershell
 $env:SHOTCUT_MCP_INTEGRATION = "1"
-try { py -3 -B -m unittest discover -s tests -p "test_*integration.py" -v }
+try { py -3 -B -m unittest discover -s tests -t . -p "test_*integration.py" -v }
 finally { Remove-Item Env:SHOTCUT_MCP_INTEGRATION }
 ```
 

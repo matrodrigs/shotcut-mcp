@@ -4,13 +4,23 @@ import ast
 import re
 import unittest
 from graphlib import TopologicalSorter
+from importlib.util import resolve_name
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGE_MODULES = {path.stem for path in (ROOT / "shotcut_mcp").glob("*.py")}
 
 
-def runtime_dependencies(source: str) -> set[str]:
+def module_name(path: Path) -> str:
+    module = path.parent if path.name == "__init__.py" else path.with_suffix("")
+    return ".".join(module.relative_to(ROOT).parts)
+
+
+MODULES = {
+    module_name(path): path for path in sorted((ROOT / "shotcut_mcp").rglob("*.py"))
+}
+
+
+def runtime_dependencies(source: str, package: str) -> set[str]:
     dependencies: set[str] = set()
 
     def visit(node: ast.AST) -> None:
@@ -22,27 +32,35 @@ def runtime_dependencies(source: str) -> set[str]:
                 visit(statement)
             return
         if isinstance(node, ast.ImportFrom):
-            module = node.module or ""
-            if (node.level and not module) or module == "shotcut_mcp":
-                dependencies.update(
-                    alias.name for alias in node.names if alias.name in PACKAGE_MODULES
-                )
-            elif node.level:
-                dependencies.add(module.split(".")[0])
-            elif module.startswith("shotcut_mcp."):
-                dependencies.add(module.split(".")[1])
-        elif isinstance(node, ast.Import):
+            module = resolve_name("." * node.level + (node.module or ""), package)
             for alias in node.names:
-                if alias.name.startswith("shotcut_mcp."):
-                    dependencies.add(alias.name.split(".")[1])
+                submodule = f"{module}.{alias.name}"
+                dependencies.add(submodule if submodule in MODULES else module)
+        elif isinstance(node, ast.Import):
+            dependencies.update(alias.name for alias in node.names)
         for child in ast.iter_child_nodes(node):
             visit(child)
 
     visit(ast.parse(source))
-    return dependencies - {"errors", "__init__"}
+    return {
+        name.removeprefix("shotcut_mcp.")
+        for name in dependencies
+        if name.startswith("shotcut_mcp.")
+    }
 
 
 class ArchitectureTests(unittest.TestCase):
+    graph: dict[str, set[str]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.graph = {
+            name.removeprefix("shotcut_mcp."): runtime_dependencies(
+                path.read_text(encoding="utf-8"), module_name(path.parent)
+            )
+            for name, path in MODULES.items()
+        }
+
     def test_local_documentation_links_and_heading_targets_resolve(self) -> None:
         sources = [*ROOT.glob("*.md"), *(ROOT / "docs").glob("*.md")]
         for source in sources:
@@ -67,57 +85,81 @@ class ArchitectureTests(unittest.TestCase):
                         self.assertIn(anchor, ids)
 
     def test_runtime_imports_match_the_documented_dependency_graph(self) -> None:
-        paths = sorted((ROOT / "shotcut_mcp").glob("*.py"))
-        actual = {
-            path.stem: runtime_dependencies(path.read_text(encoding="utf-8"))
-            for path in paths
-        }
+        actual = self.graph
         architecture = (ROOT / "docs/architecture.md").read_text(encoding="utf-8")
-        rows = re.findall(r"^([a-z_]+) -> ([a-z_, ]+)$", architecture, re.MULTILINE)
+        rows = re.findall(r"^([\w.]+) -> ([\w., ]+)$", architecture, re.MULTILINE)
         self.assertEqual(len(rows), len({name for name, _ in rows}))
         documented = {name: set(targets.split(", ")) for name, targets in rows}
         self.assertLessEqual(documented.keys(), actual.keys())
         for name, dependencies in actual.items():
             with self.subTest(module=name):
-                self.assertEqual(dependencies, documented.get(name, set()))
+                self.assertLessEqual(dependencies, actual.keys())
+                self.assertEqual(dependencies - {"errors"}, documented.get(name, set()))
 
     def test_runtime_imports_are_acyclic(self) -> None:
-        graph = {
-            path.stem: runtime_dependencies(path.read_text(encoding="utf-8"))
-            for path in (ROOT / "shotcut_mcp").glob("*.py")
+        tuple(TopologicalSorter(self.graph).static_order())
+
+    def test_nested_suites_are_discoverable_by_unittest(self) -> None:
+        folders = {
+            parent
+            for test in (ROOT / "tests").rglob("test_*.py")
+            for parent in test.relative_to(ROOT).parents
+            if parent.parts
         }
-        tuple(TopologicalSorter(graph).static_order())
+        for folder in sorted(folders):
+            with self.subTest(folder=folder):
+                self.assertTrue((ROOT / folder / "__init__.py").is_file())
 
     def test_dependency_scan_separates_runtime_and_type_only_imports(self) -> None:
         source = """
 from typing import TYPE_CHECKING
 import typing
-from . import SHOTCUT_VERSION
-from . import render_jobs
+from .. import SHOTCUT_VERSION
+from . import render_jobs as jobs
 from shotcut_mcp import MLT_VERSION
-from .errors import ToolError
-from .storage import OutputTransaction
-from shotcut_mcp.media import probe_media_raw
+from ..errors import ToolError
+from ..infrastructure.storage import OutputTransaction
+from shotcut_mcp.media.analysis import probe_media_raw
 import shotcut_mcp.protocol
-from shotcut_mcp import render
+from shotcut_mcp.rendering import render
 if TYPE_CHECKING:
-    from .project_snapshot import ProjectSnapshot
+    from ..editing.project_snapshot import ProjectSnapshot
 else:
-    from .path_policy import expand_path
+    from ..infrastructure import path_policy as paths
 if typing.TYPE_CHECKING:
-    import shotcut_mcp.project_document
+    import shotcut_mcp.editing.project_document
 def inspect():
-    from .platform import status
+    from ..platform import status
 """
         self.assertEqual(
-            runtime_dependencies(source),
+            runtime_dependencies(source, "shotcut_mcp.rendering"),
             {
-                "storage",
-                "media",
+                "errors",
+                "infrastructure.storage",
+                "media.analysis",
                 "protocol",
-                "render",
-                "render_jobs",
-                "path_policy",
+                "rendering.render",
+                "rendering.render_jobs",
+                "infrastructure.path_policy",
                 "platform",
+            },
+        )
+
+    def test_dependency_scan_keeps_nested_module_paths_distinct(self) -> None:
+        source = """
+import shotcut_mcp.editing.playlist as items, shotcut_mcp.editing.markers
+from .contracts import edit_contracts, result_schemas as schemas
+from shotcut_mcp import project
+from shotcut_mcp.editing.track_layout import TrackRef as Track
+"""
+        self.assertEqual(
+            runtime_dependencies(source, "shotcut_mcp"),
+            {
+                "contracts.edit_contracts",
+                "contracts.result_schemas",
+                "editing.markers",
+                "editing.playlist",
+                "editing.track_layout",
+                "project",
             },
         )

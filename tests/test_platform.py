@@ -16,9 +16,9 @@ from shotcut_mcp import (
     SHOTCUT_VERSION,
     TESTED_RUNTIME_STACKS,
     platform,
-    processes,
 )
 from shotcut_mcp.errors import RequestCancelled, ToolError
+from shotcut_mcp.infrastructure import processes
 from shotcut_mcp.protocol import cancellation_requested, request_cancellation
 
 
@@ -593,7 +593,7 @@ class PathPolicyTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, "invalid_project_xml")
 
     def test_remote_file_uris_cannot_bypass_network_policy(self) -> None:
-        from shotcut_mcp.path_policy import (
+        from shotcut_mcp.infrastructure.path_policy import (
             enforce_project_resource_policy,
             project_network_resources,
         )
@@ -653,14 +653,14 @@ class ExecutableDiscoveryTests(unittest.TestCase):
         with (
             patch.dict(os.environ, {}, clear=True),
             patch.object(processes.os, "name", "posix"),
-            patch("shotcut_mcp.processes.Path", PurePosixPath),
+            patch("shotcut_mcp.infrastructure.processes.Path", PurePosixPath),
             patch(
-                "shotcut_mcp.processes.sys_platform",
+                "shotcut_mcp.infrastructure.processes.sys_platform",
                 return_value="darwin",
             ),
-            patch("shotcut_mcp.processes._which", return_value=None),
+            patch("shotcut_mcp.infrastructure.processes._which", return_value=None),
             patch(
-                "shotcut_mcp.processes._first_existing",
+                "shotcut_mcp.infrastructure.processes._first_existing",
                 side_effect=first_candidate,
             ),
         ):

@@ -27,21 +27,9 @@ from pathlib import Path
 from typing import Literal, TypedDict
 
 from . import MLT_VERSION, MLT_VERSION_FAMILY, SHOTCUT_VERSION, TESTED_RUNTIME_STACKS
+from .editing.project_snapshot import ProjectRenderInput, load_project_render_input
 from .errors import RequestCancelled, ToolError
-from .media import (
-    VISUAL_SOURCE_OPTIONS,
-    QualityAnalyzerCapability,
-    analyze_media_quality,
-    is_interval_analysis,
-    is_managed_preview,
-    media_duration,
-    probe_media_raw,
-    quality_analyzer_capabilities,
-    shotcut_file_hash,
-    source_sample_times,
-    summarize_media,
-)
-from .path_policy import (
+from .infrastructure.path_policy import (
     PathPolicy,
     enforce_project_resource_policy,
     expand_path,
@@ -49,7 +37,7 @@ from .path_policy import (
     path_policy,
     project_network_resources,
 )
-from .processes import (
+from .infrastructure.processes import (
     MLT_ENVIRONMENT_KEYS,
     Executables,
     creation_flags,
@@ -62,9 +50,21 @@ from .processes import (
     sys_platform,
     terminate_process,
 )
-from .project_snapshot import ProjectRenderInput, load_project_render_input
+from .infrastructure.storage import OutputTransaction, managed_preview_path, staged_file
+from .media.analysis import (
+    VISUAL_SOURCE_OPTIONS,
+    QualityAnalyzerCapability,
+    analyze_media_quality,
+    is_interval_analysis,
+    is_managed_preview,
+    media_duration,
+    probe_media_raw,
+    quality_analyzer_capabilities,
+    shotcut_file_hash,
+    source_sample_times,
+    summarize_media,
+)
 from .protocol import cancellation_requested, is_array, is_object, report_progress
-from .storage import OutputTransaction, managed_preview_path, staged_file
 
 ServiceList = TypedDict(
     "ServiceList", {"kind": str, "count": int, "services": list[str]}

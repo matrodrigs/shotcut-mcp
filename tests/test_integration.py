@@ -16,6 +16,7 @@ from unittest.mock import patch
 from scripts.build_release import build_release
 from shotcut_mcp import __version__
 from shotcut_mcp.errors import ToolError
+from shotcut_mcp.media.silence import plan_silence_cuts
 from shotcut_mcp.platform import (
     analyze_media_quality,
     compatibility_doctor,
@@ -35,13 +36,12 @@ from shotcut_mcp.project import (
     plan_project_edit,
     validate_project,
 )
-from shotcut_mcp.render import (
+from shotcut_mcp.rendering.render import (
     cancel_render,
     render_review_clip,
     render_status,
     start_render,
 )
-from shotcut_mcp.silence import plan_silence_cuts
 
 PLUGIN_ROOT = Path(__file__).parents[1]
 

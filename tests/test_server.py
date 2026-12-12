@@ -17,7 +17,7 @@ from shotcut_mcp.project import (
     edit_project,
     list_backups,
 )
-from shotcut_mcp.render import start_render
+from shotcut_mcp.rendering.render import start_render
 
 PLUGIN_ROOT = Path(__file__).parents[1]
 SERVER_PATH = PLUGIN_ROOT / "scripts" / "shotcut_mcp_server.py"
