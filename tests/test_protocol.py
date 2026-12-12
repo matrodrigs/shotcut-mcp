@@ -906,6 +906,13 @@ class ProtocolNegotiationTests(unittest.TestCase):
                 self.assertEqual(tool["annotations"]["title"], titles[tool["name"]])
                 self.assertNotIn("outputSchema", tool)
 
+    def test_reused_doctor_fields_have_independent_schemas(self) -> None:
+        doctor = next(tool for tool in TOOLS if tool["name"] == "shotcut_doctor")
+        checks = doctor["outputSchema"]["properties"]["checks"]
+        fields = checks["additionalProperties"]["properties"]
+        self.assertIsNot(fields["detected"], fields["error"])
+        self.assertIsNot(fields["detected"]["type"], fields["error"]["type"])
+
     def test_current_tools_publish_described_inputs_outputs_and_local_hints(
         self,
     ) -> None:

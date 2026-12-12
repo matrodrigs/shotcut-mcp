@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import copy
+from typing import cast
 
 from .edit_contracts import OP_NAMES
 from .protocol import JsonSchema
@@ -14,16 +14,15 @@ PROJECT_COMMIT_FIELDS = {
 
 def clone_schema(schema: JsonSchema) -> JsonSchema:
     """Clone each child separately so reused schema fields cannot share mutations."""
-    result = copy.deepcopy(schema)
-    properties = schema.get("properties")
-    if properties is not None:
-        result["properties"] = {
-            name: clone_schema(child) for name, child in properties.items()
-        }
-    items = schema.get("items")
-    if items is not None:
-        result["items"] = clone_schema(items)
-    return result
+
+    def clone(value: object) -> object:
+        if isinstance(value, dict):
+            return {key: clone(child) for key, child in value.items()}
+        if isinstance(value, list):
+            return [clone(child) for child in value]
+        return value
+
+    return cast(JsonSchema, clone(schema))
 
 
 def _result_schema(
