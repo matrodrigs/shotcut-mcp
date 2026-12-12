@@ -1,6 +1,8 @@
-# Migrating from Shotcut MCP 1.x to 2.0
+# Migrating from Shotcut MCP 1.x to 2.x
 
 **If you use Shotcut MCP through an AI assistant, update Shotcut MCP and restart the app you chat with.** You can keep using your saved projects, backups and usual prompts.
+
+Already on 2.0? Updating to 2.1 requires no changes to valid tool requests or project files. Reconnect and refresh the tool catalog, starting without a cursor.
 
 If you write scripts or maintain a client that calls tools directly, also review the [integration changes](#custom-integrations-and-scripts).
 
@@ -30,7 +32,7 @@ Version 2 keeps all 30 tool names from 1.8 and supports the same four MCP protoc
 
 ### Refresh tool definitions
 
-1. After reconnecting, confirm that `initialize` reports `serverInfo.version` equal to `2.0.0`.
+1. After reconnecting, confirm that `initialize` reports the version you installed in `serverInfo.version`. The [client check](installation.md#verify-the-installation) also shows this value as `server_version` starting with 2.1.
 2. Refresh cached tool definitions. Start `tools/list` without a cursor and follow each `nextCursor` until absent. Cursors from an earlier server version are invalid.
 3. Query `shotcut_capabilities` with a single `operation` to get its schema and example. Clients with local schema validation should support `not`, `anyOf` and `oneOf`. Keep sending one batch to `plan_project_edit` or `edit_project`.
 4. Inspect a copy of the saved project with `inspect_project` using `path`. For `plan_project_edit` and `edit_project`, use `project_path` and pass the inspected `revision` as `expected_revision`. Review timing and preview the proposed edit before saving. The plan's `prospective_revision` describes an unsaved candidate.
