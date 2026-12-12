@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 
@@ -18,10 +19,226 @@ from shotcut_mcp import (
     processes,
 )
 from shotcut_mcp.errors import RequestCancelled, ToolError
-from shotcut_mcp.protocol import request_cancellation
+from shotcut_mcp.protocol import cancellation_requested, request_cancellation
+
+
+class RuntimeStatusTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.paths = [
+            Path(directory.name) / name
+            for name in ("shotcut", "melt", "ffprobe", "ffmpeg")
+        ]
+        for path in self.paths:
+            path.touch()
+        discover = patch.object(
+            platform,
+            "discover_executables",
+            return_value=platform.Executables(*self.paths),
+        )
+        discover.start()
+        self.addCleanup(discover.stop)
+
+    def test_simultaneous_status_requests_share_parallel_probes(self) -> None:
+        probes = threading.Barrier(5, timeout=3)
+
+        def capture(command, *, timeout):
+            probes.wait()
+            return subprocess.CompletedProcess(command, 0, Path(command[0]).name, "")
+
+        with (
+            patch.object(platform, "run_capture", side_effect=capture) as run,
+            ThreadPoolExecutor(max_workers=3) as clients,
+        ):
+            requests = [clients.submit(platform.status) for _ in range(3)]
+            results = [request.result() for request in requests]
+            self.assertEqual(platform.status(), results[0])
+            self.assertEqual(run.call_count, 5)
+            for result in results:
+                self.assertTrue(result["ready"])
+                for path in self.paths:
+                    self.assertEqual(result[path.name]["version"], path.name)
+
+    def test_status_retries_only_failed_or_replaced_executables(self) -> None:
+        def capture(command, *, timeout):
+            if Path(command[0]).name == "ffprobe":
+                raise ToolError("probe failed")
+            if command[1] == "-query":
+                return subprocess.CompletedProcess(command, 1, "", "broken repository")
+            return subprocess.CompletedProcess(command, 0, "version", "")
+
+        with patch.object(platform, "run_capture", side_effect=capture):
+            result = platform.status()
+        self.assertFalse(result["ready"])
+        self.assertEqual(result["ffprobe"]["version_error"], "probe failed")
+        self.assertIn("broken repository", result["melt"]["repository_error"])
+        self.paths[0].write_bytes(b"new runtime")
+        with patch.object(
+            platform,
+            "run_capture",
+            return_value=subprocess.CompletedProcess([], 0, "updated", ""),
+        ) as run:
+            recovered = platform.status()
+        self.assertTrue(recovered["ready"])
+        self.assertEqual(recovered["shotcut"]["version"], "updated")
+        self.assertEqual(recovered["ffmpeg"]["version"], "version")
+        self.assertEqual(run.call_count, 3)
+
+    def test_overlapping_checks_share_a_failed_probe_but_the_next_one_retries(
+        self,
+    ) -> None:
+        started = threading.Event()
+        waiting = threading.Event()
+        caller = threading.current_thread()
+
+        def capture(command, *, timeout):
+            if Path(command[0]).name == "ffprobe" and not started.is_set():
+                started.set()
+                self.assertTrue(waiting.wait(3))
+                raise ToolError("probe failed")
+            return subprocess.CompletedProcess(command, 0, "version", "")
+
+        def cancelled():
+            if threading.current_thread() is caller:
+                waiting.set()
+            return False
+
+        with (
+            patch.object(platform, "run_capture", side_effect=capture) as run,
+            patch.object(platform, "cancellation_requested", side_effect=cancelled),
+            ThreadPoolExecutor(max_workers=1) as client,
+        ):
+            first = client.submit(platform.status)
+            self.assertTrue(started.wait(3))
+            second = platform.status()
+            self.assertEqual(first.result(), second)
+            self.assertFalse(second["ready"])
+            self.assertIsNot(first.result()["ffprobe"], second["ffprobe"])
+            self.assertEqual(run.call_count, 5)
+            self.assertTrue(platform.status()["ready"])
+            self.assertEqual(run.call_count, 6)
+
+    def test_version_probes_observe_the_request_cancellation_event(self) -> None:
+        cancellation = threading.Event()
+
+        def capture(command, *, timeout):
+            if command[1] == "-query":
+                cancellation.set()
+            else:
+                self.assertTrue(cancellation.wait(3))
+                if cancellation_requested():
+                    raise RequestCancelled("cancelled probe")
+            return subprocess.CompletedProcess(command, 0, "version", "")
+
+        with (
+            patch.object(platform, "run_capture", side_effect=capture),
+            request_cancellation(cancellation),
+            self.assertRaisesRegex(RequestCancelled, "cancelled probe"),
+        ):
+            platform.status()
+        with patch.object(
+            platform,
+            "run_capture",
+            return_value=subprocess.CompletedProcess([], 0, "ok", ""),
+        ) as run:
+            self.assertTrue(platform.status()["ready"])
+        self.assertEqual(run.call_count, 4)
+
+    def test_cancelling_a_waiter_does_not_interrupt_the_active_status(self) -> None:
+        started = threading.Event()
+        release = threading.Event()
+        cancellation = threading.Event()
+
+        def capture(command, *, timeout):
+            started.set()
+            self.assertTrue(release.wait(5))
+            return subprocess.CompletedProcess(command, 0, "version", "")
+
+        with (
+            patch.object(platform, "run_capture", side_effect=capture) as run,
+            ThreadPoolExecutor(max_workers=1) as client,
+        ):
+            active = client.submit(platform.status)
+            try:
+                self.assertTrue(started.wait(3))
+                cancellation.set()
+                with (
+                    request_cancellation(cancellation),
+                    self.assertRaises(RequestCancelled),
+                ):
+                    platform.status()
+            finally:
+                release.set()
+            self.assertTrue(active.result()["ready"])
+            self.assertEqual(run.call_count, 5)
+
+    def test_cancelled_status_stops_waiting_for_another_melt_warmup(self) -> None:
+        warming = threading.Event()
+        probing = threading.Event()
+        release = threading.Event()
+        cancellation = threading.Event()
+
+        def capture(command, *, timeout):
+            if command[1] == "-query":
+                warming.set()
+                self.assertTrue(release.wait(5))
+            else:
+                probing.set()
+            return subprocess.CompletedProcess(command, 0, "version", "")
+
+        def status():
+            with request_cancellation(cancellation):
+                return platform.status()
+
+        with (
+            patch.object(platform, "run_capture", side_effect=capture) as run,
+            ThreadPoolExecutor(max_workers=2) as clients,
+        ):
+            active = clients.submit(platform.ensure_melt_ready, self.paths[1])
+            try:
+                self.assertTrue(warming.wait(3))
+                waiter = clients.submit(status)
+                self.assertTrue(probing.wait(3))
+                cancellation.set()
+                with self.assertRaises(RequestCancelled):
+                    waiter.result(timeout=2)
+            finally:
+                release.set()
+            active.result()
+            self.assertTrue(platform.status()["ready"])
+            self.assertEqual(run.call_count, 5)
+
+    def test_cancelled_status_does_not_report_success_after_probes_finish(self) -> None:
+        cancellation = threading.Event()
+        ready = threading.Event()
+
+        def capture(command, *, timeout):
+            if command[1] == "-query":
+                ready.set()
+            else:
+                self.assertTrue(ready.wait(3))
+                cancellation.set()
+            return subprocess.CompletedProcess(command, 0, "version", "")
+
+        with (
+            patch.object(platform, "run_capture", side_effect=capture),
+            request_cancellation(cancellation),
+            self.assertRaises(RequestCancelled),
+        ):
+            platform.status()
 
 
 class MeltCacheTests(unittest.TestCase):
+    @staticmethod
+    def installed_version(path: Path, _args: list[str]) -> str:
+        return {
+            "shotcut": f"Shotcut {SHOTCUT_VERSION}",
+            "melt": f"melt {MLT_VERSION}",
+            "ffprobe": "ffprobe 8",
+            "ffmpeg": "ffmpeg 8",
+        }[path.name]
+
     def test_successful_runtime_queries_are_reused_and_invalidated(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             executable = Path(directory) / "melt"
@@ -167,15 +384,7 @@ class MeltCacheTests(unittest.TestCase):
                 "shotcut_mcp.platform.discover_executables", return_value=executables
             ),
             patch("shotcut_mcp.platform.ensure_melt_ready"),
-            patch(
-                "shotcut_mcp.platform.version_line",
-                side_effect=[
-                    f"Shotcut {SHOTCUT_VERSION}",
-                    f"melt {MLT_VERSION}",
-                    "ffprobe 8",
-                    "ffmpeg 8",
-                ],
-            ),
+            patch("shotcut_mcp.platform.version_line", self.installed_version),
             patch("shotcut_mcp.platform.describe_service", return_value=unavailable),
         ):
             result = platform.compatibility_doctor()
@@ -219,15 +428,7 @@ class MeltCacheTests(unittest.TestCase):
                 "shotcut_mcp.platform.discover_executables", return_value=executables
             ),
             patch("shotcut_mcp.platform.ensure_melt_ready"),
-            patch(
-                "shotcut_mcp.platform.version_line",
-                side_effect=[
-                    f"Shotcut {SHOTCUT_VERSION}",
-                    f"melt {MLT_VERSION}",
-                    "ffprobe 8",
-                    "ffmpeg 8",
-                ],
-            ),
+            patch("shotcut_mcp.platform.version_line", self.installed_version),
             patch(
                 "shotcut_mcp.platform.describe_service",
                 return_value={"available": True, "metadata": "available"},
@@ -453,7 +654,10 @@ class ExecutableDiscoveryTests(unittest.TestCase):
             patch.dict(os.environ, {}, clear=True),
             patch.object(processes.os, "name", "posix"),
             patch("shotcut_mcp.processes.Path", PurePosixPath),
-            patch("shotcut_mcp.processes.sys_platform", return_value="darwin"),
+            patch(
+                "shotcut_mcp.processes.sys_platform",
+                return_value="darwin",
+            ),
             patch("shotcut_mcp.processes._which", return_value=None),
             patch(
                 "shotcut_mcp.processes._first_existing",

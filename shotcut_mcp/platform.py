@@ -7,6 +7,7 @@ handlers and allows tests to replace process functions at the public interface.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import math
 import os
@@ -17,6 +18,10 @@ import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
+from contextvars import copy_context
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypedDict
@@ -155,6 +160,10 @@ _ENCODER_LOCK = threading.Lock()
 _VERSION_CACHE: dict[tuple[object, ...], tuple[float, str]] = {}
 _DESCRIPTION_CACHE: dict[tuple[object, ...], tuple[float, ServiceDescription]] = {}
 _DIAGNOSTIC_LOCK = threading.Lock()
+_STATUS_IN_FLIGHT: dict[Executables, Future[RuntimeStatus | None]] = {}
+_VERSION_WORKERS = ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="shotcut-version"
+)
 DIAGNOSTIC_CACHE_SECONDS = 60
 DIAGNOSTIC_CACHE_ENTRIES = 64
 
@@ -468,6 +477,22 @@ def discover_media(arguments: dict[str, object]) -> dict[str, object]:
     }
 
 
+def _check_runtime_cancellation() -> None:
+    if cancellation_requested():
+        raise RequestCancelled("Runtime diagnostics cancelled.")
+
+
+@contextmanager
+def _melt_ready_guard() -> Iterator[None]:
+    while not _MELT_READY_LOCK.acquire(timeout=0.05):
+        _check_runtime_cancellation()
+    try:
+        _check_runtime_cancellation()
+        yield
+    finally:
+        _MELT_READY_LOCK.release()
+
+
 def ensure_melt_ready(
     melt: Path,
     *,
@@ -485,7 +510,7 @@ def ensure_melt_ready(
     """
 
     cache_key = runtime_identity(melt)
-    with _MELT_READY_LOCK:
+    with _melt_ready_guard():
         if cache_key in _MELT_READY_CACHE:
             return
 
@@ -575,24 +600,56 @@ def _executable_status(executable: Path | None, args: list[str]) -> ExecutableSt
 
 
 def status() -> RuntimeStatus:
-    return _runtime_status(discover_executables())
+    executables = discover_executables()
+    check: Future[RuntimeStatus | None] = Future()
+    while True:
+        with _DIAGNOSTIC_LOCK:
+            active = _STATUS_IN_FLIGHT.setdefault(executables, check)
+        if active is check:
+            break
+        while not active.done():
+            _check_runtime_cancellation()
+            wait([active], timeout=0.05)
+        _check_runtime_cancellation()
+        if (shared := active.result()) is not None:
+            return copy.deepcopy(shared)
+
+    result = None
+    try:
+        _check_runtime_cancellation()
+        result = _runtime_status(executables)
+        return result
+    finally:
+        with _DIAGNOSTIC_LOCK:
+            del _STATUS_IN_FLIGHT[executables]
+        # If the initiating request was cancelled, waiters can start their own check.
+        check.set_result(copy.deepcopy(result))
 
 
 def _runtime_status(executables: Executables) -> RuntimeStatus:
-    shotcut = _executable_status(executables.shotcut, ["--version"])
-    melt = _executable_status(executables.melt, ["--version"])
-    ffprobe = _executable_status(executables.ffprobe, ["-version"])
-    ffmpeg = _executable_status(executables.ffmpeg, ["-version"])
+    versions = [
+        _VERSION_WORKERS.submit(copy_context().run, _executable_status, path, [flag])
+        for path, flag in (
+            (executables.shotcut, "--version"),
+            (executables.melt, "--version"),
+            (executables.ffprobe, "-version"),
+            (executables.ffmpeg, "-version"),
+        )
+    ]
     repository_ready = False
     repository_error = None
-    if executables.melt is not None:
-        try:
+    try:
+        if executables.melt is not None:
             ensure_melt_ready(executables.melt)
             repository_ready = True
-        except RequestCancelled:
-            raise
-        except ToolError as exc:
-            repository_error = str(exc)
+    except RequestCancelled:
+        raise
+    except ToolError as exc:
+        repository_error = str(exc)
+    finally:
+        wait(versions)
+    shotcut, melt, ffprobe, ffmpeg = (probe.result() for probe in versions)
+    _check_runtime_cancellation()
     return {
         "ready": all(
             tool["found"] and tool["version"]

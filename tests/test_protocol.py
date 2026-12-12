@@ -21,6 +21,7 @@ from shotcut_mcp import (
     render_jobs as render_jobs_module,
 )
 from shotcut_mcp.errors import ConflictError, RequestCancelled, ToolError
+from shotcut_mcp.platform import Executables
 from shotcut_mcp.project import (
     EDIT_OPERATION_CONTRACTS,
     ProjectDocument,
@@ -183,7 +184,7 @@ class ProtocolValidationTests(unittest.TestCase):
             patch("shotcut_mcp.platform.version_line", side_effect=RequestCancelled()),
             patch(
                 "shotcut_mcp.platform.discover_executables",
-                return_value=SimpleNamespace(
+                return_value=Executables(
                     shotcut=None, melt=None, ffmpeg=None, ffprobe=None
                 ),
             ),
