@@ -12,8 +12,71 @@ from pathlib import Path
 from unittest.mock import patch
 
 from shotcut_mcp.errors import RequestCancelled
-from shotcut_mcp.processes import creation_flags, process_is_alive, run_capture
+from shotcut_mcp.processes import (
+    Executables,
+    creation_flags,
+    discover_executables,
+    process_is_alive,
+    run_capture,
+)
 from shotcut_mcp.protocol import request_cancellation
+
+
+class ExecutableDiscoveryTests(unittest.TestCase):
+    def test_configured_and_sibling_tools_do_not_need_a_path_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            suffix = ".exe" if os.name == "nt" else ""
+            shotcut, melt, probe, ffmpeg = [
+                root / f"{name}{suffix}"
+                for name in ("shotcut", "melt", "ffprobe", "ffmpeg")
+            ]
+            override = root / f"alternate{suffix}"
+            for path in (shotcut, melt, probe, ffmpeg, override):
+                path.touch()
+            with (
+                patch.dict(
+                    os.environ,
+                    SHOTCUT_PATH=str(shotcut),
+                    SHOTCUT_FFMPEG_PATH=str(override),
+                    clear=True,
+                ),
+                patch(
+                    "shutil.which", side_effect=AssertionError("Unexpected PATH scan")
+                ),
+            ):
+                self.assertEqual(
+                    discover_executables(), Executables(shotcut, melt, probe, override)
+                )
+                override.unlink()
+                self.assertEqual(
+                    discover_executables(), Executables(shotcut, melt, probe, ffmpeg)
+                )
+
+    def test_missing_siblings_fall_back_to_tools_on_path(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            shotcut = root / "editor"
+            shotcut.touch()
+            tools = {
+                name: str(root / f"system-{name}")
+                for name in ("shotcut.melt", "ffprobe", "ffmpeg")
+            }
+            for path in tools.values():
+                Path(path).touch()
+            with (
+                patch.dict(os.environ, SHOTCUT_PATH=str(shotcut), clear=True),
+                patch("shutil.which", side_effect=tools.get),
+            ):
+                self.assertEqual(
+                    discover_executables(),
+                    Executables(
+                        shotcut,
+                        root / "system-shotcut.melt",
+                        root / "system-ffprobe",
+                        root / "system-ffmpeg",
+                    ),
+                )
 
 
 class ProcessObservationTests(unittest.TestCase):

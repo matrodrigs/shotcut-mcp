@@ -42,7 +42,7 @@ def _which(name: str) -> Path | None:
     return Path(value).resolve() if value else None
 
 
-def _first_existing(candidates: list[Path | None]) -> Path | None:
+def _first_existing(candidates: Iterator[Path | None]) -> Path | None:
     for candidate in candidates:
         if candidate and candidate.is_file():
             return candidate.resolve()
@@ -55,63 +55,45 @@ def sys_platform() -> str:
     return sys.platform
 
 
-def discover_executables() -> Executables:
-    """Discover a coherent Shotcut/MLT/FFmpeg toolchain."""
+def _configured_executable(variable: str) -> Path | None:
+    value = os.environ.get(variable)
+    return expand_path(value, enforce_policy=False) if value else None
 
-    env_shotcut = os.environ.get("SHOTCUT_PATH")
-    shotcut_candidates: list[Path | None] = [
-        expand_path(env_shotcut, enforce_policy=False) if env_shotcut else None,
-        _which("shotcut"),
-        _which("shotcut.exe"),
-    ]
+
+def _shotcut_candidates() -> Iterator[Path | None]:
+    yield _configured_executable("SHOTCUT_PATH")
+    yield _which("shotcut")
+    yield _which("shotcut.exe")
     if os.name == "nt":
         program_files = Path(os.environ.get("PROGRAMFILES", r"C:\Program Files"))
         local_appdata = Path(os.environ.get("LOCALAPPDATA", ""))
-        shotcut_candidates.extend(
-            [
-                program_files / "Shotcut" / "shotcut.exe",
-                local_appdata / "Programs" / "Shotcut" / "shotcut.exe",
-            ]
-        )
+        yield program_files / "Shotcut" / "shotcut.exe"
+        yield local_appdata / "Programs" / "Shotcut" / "shotcut.exe"
     elif sys_platform() == "darwin":
-        shotcut_candidates.append(
-            Path("/Applications/Shotcut.app/Contents/MacOS/shotcut")
-        )
-    shotcut = _first_existing(shotcut_candidates)
-    sibling = shotcut.parent if shotcut else None
+        yield Path("/Applications/Shotcut.app/Contents/MacOS/shotcut")
 
-    def sibling_candidate(name: str) -> Path | None:
-        return sibling / name if sibling else None
 
-    melt_env = os.environ.get("SHOTCUT_MELT_PATH")
-    ffprobe_env = os.environ.get("SHOTCUT_FFPROBE_PATH")
-    ffmpeg_env = os.environ.get("SHOTCUT_FFMPEG_PATH")
-    melt = _first_existing(
-        [
-            expand_path(melt_env, enforce_policy=False) if melt_env else None,
-            sibling_candidate("melt.exe" if os.name == "nt" else "melt"),
-            _which("melt"),
-            _which("shotcut.melt"),
-            Path("/Applications/Shotcut.app/Contents/MacOS/melt")
-            if sys_platform() == "darwin"
-            else None,
-        ]
+def discover_executables() -> Executables:
+    """Discover a coherent Shotcut/MLT/FFmpeg toolchain."""
+
+    shotcut = _first_existing(_shotcut_candidates())
+
+    def tool_candidates(name: str) -> Iterator[Path | None]:
+        yield _configured_executable(f"SHOTCUT_{name.upper()}_PATH")
+        if shotcut:
+            yield shotcut.with_name(f"{name}.exe" if os.name == "nt" else name)
+        yield _which(name)
+        if name == "melt":
+            yield _which("shotcut.melt")
+            if sys_platform() == "darwin":
+                yield Path("/Applications/Shotcut.app/Contents/MacOS/melt")
+
+    return Executables(
+        shotcut=shotcut,
+        melt=_first_existing(tool_candidates("melt")),
+        ffprobe=_first_existing(tool_candidates("ffprobe")),
+        ffmpeg=_first_existing(tool_candidates("ffmpeg")),
     )
-    ffprobe = _first_existing(
-        [
-            expand_path(ffprobe_env, enforce_policy=False) if ffprobe_env else None,
-            sibling_candidate("ffprobe.exe" if os.name == "nt" else "ffprobe"),
-            _which("ffprobe"),
-        ]
-    )
-    ffmpeg = _first_existing(
-        [
-            expand_path(ffmpeg_env, enforce_policy=False) if ffmpeg_env else None,
-            sibling_candidate("ffmpeg.exe" if os.name == "nt" else "ffmpeg"),
-            _which("ffmpeg"),
-        ]
-    )
-    return Executables(shotcut=shotcut, melt=melt, ffprobe=ffprobe, ffmpeg=ffmpeg)
 
 
 def creation_flags() -> int:
