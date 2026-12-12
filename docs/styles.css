@@ -35,7 +35,7 @@ body, h1, h2, h3, p, ol, figure, blockquote, pre, dd { margin: 0 }
 a { color: inherit; text-decoration: none; text-underline-offset: .22em }
 img, video { display: block; max-width: 100% }
 button, input { cursor: pointer; background: none; color: inherit; font: inherit; padding: 0; margin: 0; border: none }
-button, .button, .inline, .github, .brand, .download, .back, .navbar a {
+button, .button, .inline, .github, .brand, .back, .navbar a {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -44,7 +44,7 @@ button, .button, .inline, .github, .brand, .download, .back, .navbar a {
 button { min-width: 42px; min-height: 42px }
 :focus-visible { outline: 3px solid #ff9a6a; outline-offset: 4px }
 a, button, summary { transition: color .16s, background-color .16s, border-color .16s }
-button:hover, .download:hover, .navbar nav a:hover, footer a:hover { color: var(--orange) }
+button:hover, .navbar nav a:hover, footer a:hover { color: var(--orange) }
 h1, h2, h3 { line-height: 1.04; text-wrap: balance; letter-spacing: -.04em }
 p { text-wrap: pretty }
 code, pre { font: .92em/1.65 var(--mono) }
@@ -134,8 +134,7 @@ button:not(.active) .alternate, button.active .i:first-child { display: none }
 .primary:hover { background-color: #ff9268 }
 .watch { border: 1px solid #ffffff62; background: #0a101354 }
 .watch .i { width: 18px; height: 18px }
-.no-js .deck { padding: 18px 0 }
-.no-js .transport, .no-js .view, .no-js .timeline, .no-js .copy, .no-js .tabs { display: none }
+.no-js .deck, .no-js .copy, .no-js .tabs { display: none }
 .no-js .instructions section { margin-bottom: 40px }
 #reel-status:not(:empty) { display: block; margin-top: 18px; color: var(--copy); text-align: center }
 
@@ -149,8 +148,6 @@ button:not(.active) .alternate, button.active .i:first-child { display: none }
 #play svg { width: 26px; height: 26px }
 .clock { margin-left: 19px; word-spacing: -2px; font: 500 .87rem var(--mono); color: var(--orange); white-space: nowrap }
 .duration { color: #a6b2bc; font-size: .82rem; padding-left: 5px }
-.download { position: absolute; left: 50%; transform: translateX(-50%); color: #c8d1d5; letter-spacing: -.015em; font-size: .91rem; font-weight: 520; min-height: 42px }
-.download .i { width: 16px; height: 16px }
 .view { margin-right: -10px; gap: 7px }
 .view span, #photo { font: .8rem var(--mono); color: #b5bfc7; margin-right: 13px }
 #photo { padding-block: 12px }
@@ -278,10 +275,10 @@ h3, summary { letter-spacing: -.025em; font-size: clamp(1.12rem, 1.51vw, 1.49rem
 .steps li { margin-top: 28px; position: relative }
 .steps li::before { counter-increment: item; content: counter(item,decimal-leading-zero); position: absolute; left: -44px; top: 3px; font: 500 .95rem var(--mono); color: var(--orange) }
 .steps p { margin-top: 6px }
-#workflow .inline { margin-left: 44px }
-.original a { position: relative; display: block; border-radius: 12px; overflow: hidden }
+.steps + .inline { margin-left: 44px }
+.original [data-demo] { position: relative; display: block; border-radius: 12px; overflow: hidden }
 .original img { height: auto; aspect-ratio: 16/9; object-fit: cover }
-.original a span {
+.original [data-demo] span {
   display: grid;
   place-items: center;
   width: 60px;
@@ -294,9 +291,9 @@ h3, summary { letter-spacing: -.025em; font-size: clamp(1.12rem, 1.51vw, 1.49rem
   border-radius: 50%;
   transition: background .2s;
 }
-.original a:hover span { background: var(--orange) }
-.original .i { width: 27px; height: 27px }
-figcaption { display: flex; gap: 10px; justify-content: space-between; align-items: center; margin-top: 22px }
+.original [data-demo]:hover span { background: var(--orange) }
+.original [data-demo] .i { width: 27px; height: 27px }
+figcaption > div { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; align-items: center; margin-top: 22px }
 figcaption b { font-size: 1.3rem; letter-spacing: -.03em }
 figcaption span { color: var(--copy); font: .8rem var(--mono) }
 .original p { font-size: .92rem; margin-top: 5px }
@@ -348,6 +345,7 @@ dialog { padding: 0; background: #0c1318; border: none; width: min(92vw, 1100px,
 dialog::backdrop { background: #010608e0 }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; padding: 7px 10px 7px 22px }
 .dialog-head h2 { font-size: 1.1rem; letter-spacing: -.01em }
+.dialog-head .inline { margin: 0 12px 0 auto; min-height: 42px; font-size: .88rem }
 dialog video { aspect-ratio: 16/9; width: 100% }
 
 @media (min-width: 901px) and (max-height: 810px) {
@@ -370,7 +368,6 @@ dialog video { aspect-ratio: 16/9; width: 100% }
   .film img { object-position: var(--focus) center }
   .split, .intro { column-gap: 6% }
   .timeline { grid-template-columns: 66px 1fr }
-  .download { left: 57% }
   .prompt { flex-wrap: wrap }
 }
 @media (max-width: 900px) {
@@ -444,8 +441,6 @@ dialog video { aspect-ratio: 16/9; width: 100% }
   .transport { margin-left: -7px }
   .view { margin-right: -7px }
   .clock { margin-left: 7px; font-size: .75rem }
-  .download { font-size: 0; position: static; transform: none; margin-left: auto; width: 36px; gap: 0 }
-  .download .i { width: 19px; height: 19px }
   .view .i { width: 18px; height: 18px }
   .ruler { grid-template-columns: repeat(5,1fr) 0; font-size: .56rem }
   .ruler span:nth-child(even) { display: none }
@@ -460,7 +455,7 @@ dialog video { aspect-ratio: 16/9; width: 100% }
   .inline { flex-wrap: wrap; justify-content: start }
   .steps { padding-left: 34px }
   .steps li::before { left: -34px; font-size: .8rem }
-  #workflow .inline { margin-left: 34px }
+  .steps + .inline { margin-left: 34px }
   figcaption span { font-size: .68rem }
   .original p { font-size: .88rem }
   .prompt { flex-wrap: wrap; padding: 16px }
@@ -476,7 +471,7 @@ dialog video { aspect-ratio: 16/9; width: 100% }
   .ruler span:first-child { transform: translateX(-4px) }
   .ruler span:last-child { transform: translateX(4px) }
   .button { font-size: .84rem; gap: 6px }
-  .transport button, .view button, .download { min-width: 32px; width: 32px }
+  .transport button, .view button { min-width: 32px; width: 32px }
   .more { flex-direction: column; gap: 0 }
   .tabs a { font-size: .86rem }
 }

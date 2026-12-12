@@ -72,6 +72,12 @@ class ReleaseBundleTests(unittest.TestCase):
                 )
                 self.assertIn(f"]({release}/docs/migration-v2.md)", readme)
                 self.assertIn(f"]({release}/docs/installation.md#codex)", readme)
+                media = release.replace("/blob/", "/raw/") + "/docs/assets/"
+                self.assertIn(f"]({media}parallax.zip)", readme)
+                self.assertRegex(
+                    readme,
+                    r"\n\nhttps://github\.com/user-attachments/assets/[a-f0-9-]{36}\n\n",
+                )
                 self.assertIn("](#quick-start)", readme)
                 for link in re.findall(r"\]\(([^()\s]+)\)", readme):
                     target = urlsplit(link)

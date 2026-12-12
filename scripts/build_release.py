@@ -139,6 +139,10 @@ def build_release(version: str, output_dir: Path) -> ReleaseArtifacts:
             content = (ROOT / relative).read_bytes().replace(b"\r\n", b"\n")
             if relative == Path("README.md"):
                 repository = manifest["repository"]["url"].removesuffix(".git")
+                content = content.replace(
+                    b"](docs/assets/",
+                    f"]({repository}/raw/v{version}/docs/assets/".encode(),
+                )
                 content = re.sub(
                     rb"\]\((?=[\w./-]+\.md(?:#|\)))",
                     f"]({repository}/blob/v{version}/".encode(),

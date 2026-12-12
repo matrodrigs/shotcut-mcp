@@ -22,7 +22,7 @@
 
   <link rel="preload" href="./assets/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/visor.webp" as="image">
-  <link rel="stylesheet" href="./styles.css?v=7b909d84">
+  <link rel="stylesheet" href="./styles.css?v=db915afe">
   <script src="./site.js?v=05842fee" defer></script>
 
   <script type="application/ld+json">
@@ -110,7 +110,6 @@
             <button id="next" type="button" aria-label="Next shot" title="Next shot"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-next"/></svg></button>
             <div class="clock"><span id="now">00:00:09:12</span><span class="duration"> / &nbsp;00:00:20:00</span></div>
           </div>
-          <a class="download" href="./assets/first-light.zip" download aria-label="Download first-light.mlt and its media as a ZIP" title="Download the editable project and source media (3.4 MB)">first-light.mlt <svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-download"/></svg></a>
           <div class="view">
             <a id="photo" title="View the original NASA photograph" target="_blank" rel="noopener"></a>
             <span>24 fps</span>
@@ -160,49 +159,39 @@
         <a class="inline" href="https://github.com/matrodrigs/shotcut-mcp/blob/main/docs/workflows.md">Read the workflow guide <svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-external"/></svg></a>
       </div>
       <figure class="original">
-        <a href="./assets/shotcut-mcp-demo.mp4" data-demo aria-label="Play Look Again">
-          <img src="./assets/shotcut-mcp-demo-poster.jpg" alt="Look Again, Earth seen from afar" width="1280" height="720" loading="lazy">
+        <a href="./assets/shotcut-mcp-demo.mp4" data-demo aria-label="Play Parallax">
+          <img src="./assets/shotcut-mcp-demo-poster.jpg" alt="A glowing ring rises above the water between two mountains during an eclipse" width="1920" height="1080" loading="lazy">
           <span><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-play"/></svg></span>
         </a>
-        <figcaption><b>Look Again</b><span>00:27 &nbsp; / &nbsp; 720p &nbsp; / &nbsp; 30 fps</span></figcaption>
-        <p>H.264 export from a Shotcut timeline edited with Shotcut MCP.</p>
+        <figcaption>
+          <div><b>Parallax</b><span>00:36 &nbsp; / &nbsp; 1080p &nbsp; / &nbsp; 24 fps</span></div>
+          <p>A sci-fi short edited and rendered with Shotcut MCP.</p>
+        </figcaption>
       </figure>
     </section>
 
     <section class="wrap section split" id="tools">
       <div class="example-copy">
         <h2>What you can ask for</h2>
-        <p>Unzip the sample project and tell your assistant where you saved it. Try one of these prompts on the five shots from <em>First Light</em>.</p>
-        <a href="./assets/first-light.zip" class="inline" download><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-download"/></svg> Download example project <span>ZIP · 3.4 MB</span></a>
+        <p>Unzip <em>Parallax</em>, tell your assistant where to find the folder, and try one of these prompts.</p>
+        <a href="./assets/parallax.zip" class="inline" download><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-download"/></svg> Download Parallax <span>ZIP · 35 MB</span></a>
       </div>
       <div class="examples">
         <details name="examples">
-          <summary>Build a first cut<svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-plus"/></svg></summary>
-          <div>
-            <p>Combine clips on multiple tracks, trim and move shots, and adjust playback speed.</p>
-            <div class="prompt"><blockquote>Create a 20-second project at 1920 × 816 and 24 fps. Use launch.jpg, eagle.jpg, visor.jpg, footprint.jpg, and earthrise.jpg for 4, 3, 5, 4, and 4 seconds. Put score.mp3 on A1 and save the project as rough-cut.mlt.</blockquote><button class="copy" type="button"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-copy"/></svg> <span aria-live="polite">Copy</span></button></div>
-          </div>
+          <summary>Cut a 12-second teaser<svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-plus"/></svg></summary>
+          <div class="prompt"><blockquote>Cut from the eclipse to the gate, then end on the first pulse. Use 01-eclipse.mp4, 03-gate.mp4 and 05-pulse.mp4 in full. Save the 12-second cut as teaser.mlt at 1080p and 24 fps.</blockquote><button class="copy" type="button"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-copy"/></svg> <span aria-live="polite">Copy</span></button></div>
         </details>
         <details name="examples">
-          <summary>Add titles and transitions<svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-plus"/></svg></summary>
-          <div>
-            <p>Layer titles, subtitles, transitions and effects. Animate position, scale and volume with keyframes.</p>
-            <div class="prompt"><blockquote>Add the title “First Light” over the last shot. Fade the text in over 12 frames and leave it visible until the end.</blockquote><button class="copy" type="button"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-copy"/></svg> <span aria-live="polite">Copy</span></button></div>
-          </div>
+          <summary>Add a title over the eclipse<svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-plus"/></svg></summary>
+          <div class="prompt"><blockquote>Preview “Beyond the Gate” below the eclipse in parallax.mlt. Fade the title in over 12 frames and out over the last 12 frames before the cut to the ocean. Leave the project unchanged.</blockquote><button class="copy" type="button"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-copy"/></svg> <span aria-live="polite">Copy</span></button></div>
         </details>
         <details name="examples">
-          <summary>Check picture and sound<svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-plus"/></svg></summary>
-          <div>
-            <p>Inspect media quality, review a proposed edit or check exact frames before committing a change.</p>
-            <div class="prompt"><blockquote>Show me the first frame of each shot in first-light.mlt, then play a short preview with audio around the cut to the helmet.</blockquote><button class="copy" type="button"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-copy"/></svg> <span aria-live="polite">Copy</span></button></div>
-          </div>
+          <summary>Bring out the sound of the portal<svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-plus"/></svg></summary>
+          <div class="prompt"><blockquote>Make two previews of the portal crossing in parallax.mlt from 0:22 to 0:28. Keep the first mix as is. In the second, lower Score by 6 dB and leave Sound design untouched. Don’t save the change.</blockquote><button class="copy" type="button"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-copy"/></svg> <span aria-live="polite">Copy</span></button></div>
         </details>
         <details name="examples">
-          <summary>Render a selection<svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-plus"/></svg></summary>
-          <div>
-            <p>Render the full timeline, a frame range or a named marker. Each export uses a snapshot of the project.</p>
-            <div class="prompt"><blockquote>Export the last four seconds of first-light.mlt as earthrise.mp4 with the H.264 web preset. Keep the original project and report the render status.</blockquote><button class="copy" type="button"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-copy"/></svg> <span aria-live="polite">Copy</span></button></div>
-          </div>
+          <summary>Export the planet reveal<svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-plus"/></svg></summary>
+          <div class="prompt"><blockquote>Export the last 10 seconds of parallax.mlt, from the start of “Other skies” through the credits. Use the H.264 web preset and save it as finale.mp4. Verify the finished video.</blockquote><button class="copy" type="button"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-copy"/></svg> <span aria-live="polite">Copy</span></button></div>
         </details>
         <a class="inline" href="https://github.com/matrodrigs/shotcut-mcp/blob/main/docs/reference.md#mcp-tools">See all 30 MCP tools <svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-external"/></svg></a>
       </div>
@@ -330,10 +319,11 @@
 
   <dialog aria-labelledby="demo-title">
     <div class="dialog-head">
-      <h2 id="demo-title">Look Again</h2>
-      <form method="dialog"><button aria-label="Close demo"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-close"/></svg></button></form>
+      <h2 id="demo-title">Parallax</h2>
+      <a href="./assets/parallax.zip" class="inline" download aria-label="Download the Parallax project and media as a ZIP"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-download"/></svg> Project ZIP</a>
+      <form method="dialog"><button aria-label="Close demo" autofocus><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-close"/></svg></button></form>
     </div>
-    <video controls playsinline preload="none" poster="./assets/shotcut-mcp-demo-poster.jpg" aria-label="Look Again, Earth seen from afar. Instrumental soundtrack.">
+    <video controls playsinline preload="none" poster="./assets/shotcut-mcp-demo-poster.jpg" aria-label="Parallax. During an eclipse, a flight over the ocean passes through a glowing portal to reveal a ringed planet. Music by Scott Buckley.">
       <source src="./assets/shotcut-mcp-demo.mp4" type="video/mp4">
       <a href="./assets/shotcut-mcp-demo.mp4">Open the video</a>
     </video>

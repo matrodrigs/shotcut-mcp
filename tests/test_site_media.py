@@ -17,6 +17,54 @@ PHOTOS = {
 
 
 class SiteMediaTests(unittest.TestCase):
+    def test_parallax_download_contains_the_editable_timeline_and_its_media(
+        self,
+    ) -> None:
+        with ZipFile(ASSETS / "parallax.zip") as bundle:
+            credits = bundle.read("credits.txt").decode("utf-8")
+            self.assertIn("Aphelion", credits)
+            self.assertIn("Scott Buckley", credits)
+            self.assertIn("https://creativecommons.org/licenses/by/4.0/", credits)
+            project = ET.fromstring(bundle.read("parallax.mlt"))
+            self.assertNotIn("root", project.attrib)
+            profile = project.find("profile")
+            self.assertIsNotNone(profile)
+            self.assertEqual(
+                tuple(
+                    int(profile.get(key))
+                    for key in ("width", "height", "frame_rate_num", "frame_rate_den")
+                ),
+                (1920, 1080, 24, 1),
+            )
+            files = {
+                producer.get("id"): producer.findtext("property[@name='resource']")
+                for producer in project.findall("producer")
+                if producer.findtext("property[@name='mlt_service']") != "color"
+            }
+            for name in files.values():
+                with self.subTest(resource=name):
+                    self.assertNotRegex(name, r"[/\\:]")
+                    self.assertGreater(bundle.getinfo(name).file_size, 0)
+            tracks = {
+                track.findtext("property[@name='shotcut:name']"): [
+                    files[entry.get("producer")]
+                    for entry in track.findall("entry")
+                    if entry.get("producer") in files
+                ]
+                for track in project.findall("playlist")
+            }
+            self.assertEqual(len(tracks["Worlds"]), 8)
+            self.assertEqual(tracks["Titles"], ["title.png", "credits.png"])
+            self.assertEqual(tracks["Score"], ["music.flac"])
+            self.assertEqual(tracks["Sound design"], ["sound.flac"])
+            markers = project.findall(
+                ".//properties[@name='shotcut:markers']/properties"
+            )
+            self.assertEqual(len(markers), 9)
+            self.assertEqual(
+                markers[-1].findtext("property[@name='end']"), "00:00:36.000"
+            )
+
     def test_prompt_examples_start_collapsed(self) -> None:
         examples = []
 

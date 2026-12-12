@@ -1,5 +1,11 @@
 async page => {
   await page.reload();
+  const downloads = await page.locator("main a[download]").evaluateAll(links =>
+    links.map(link => [link.closest("section")?.id, link.getAttribute("href")])
+  );
+  if (downloads.length !== 1 || downloads[0][0] !== "tools" || downloads[0][1] !== "./assets/parallax.zip") {
+    throw new Error("The Parallax download should be next to the prompts");
+  }
   const example = page.locator("#tools details").first();
   await example.scrollIntoViewIfNeeded();
   await page.evaluate(() => document.fonts.ready);
