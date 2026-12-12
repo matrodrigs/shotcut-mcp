@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import queue
 import sys
@@ -148,13 +147,15 @@ def _check_client(command: list[str], cwd: Path) -> dict[str, object]:
                 raise ValueError("The tool catalog exceeded 64 pages.")
             if not found:
                 raise ValueError("The tool catalog does not include inspect_project.")
-            report.update(
-                {
-                    "connected": True,
-                    "protocol_version": version,
-                    "tool_count": count,
-                }
+            report.update({"protocol_version": version, "tool_count": count})
+            if isinstance(server_version := info.get("version"), str):
+                report["server_version"] = server_version[:128]
+            stage = "shutdown"
+        if diagnostics.exit_code != 0:
+            raise ValueError(
+                "Server did not shut down cleanly. Check exit_code and stderr."
             )
+        report["connected"] = True
     except (OSError, ValueError) as exc:
         report.update({"connected": False, "stage": stage, "error": str(exc)})
     return {
@@ -166,6 +167,13 @@ def _check_client(command: list[str], cwd: Path) -> dict[str, object]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    if not argv:
+        return serve_main()
+
+    import argparse
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--check",
@@ -195,10 +203,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         connection = _check_client(command, (args.cwd or Path.cwd()).resolve())
         print(json.dumps(connection, indent=2))
         return 0 if connection["connected"] else 1
-    if args.cwd or args.command:
+    if args.cwd or args.command or not args.check:
         parser.error("--cwd and a launch command require --check-client")
-    if not args.check:
-        return serve_main()
 
     report: dict[str, object] = {
         "python": {"executable": sys.executable, "version": sys.version.split()[0]},

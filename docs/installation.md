@@ -186,7 +186,7 @@ For a source checkout, run the following blocks from the repository root. The Co
 
 The `--check` report includes the Python executable, version, detected media tools, diagnostic results and active path policy. Exit code `0` means `runtime_ready` is true. An untested version warning alone does not prevent registration.
 
-The `--check-client` report identifies the client working directory (`cwd`), executable, child exit code and the last 4 KiB of stderr. The check negotiates MCP and follows the paginated tool catalog. Exit code `0` means the connection succeeded. Register the verified executable and server path without either check flag.
+The `--check-client` report identifies the client working directory (`cwd`), executable, child exit code and the last 4 KiB of stderr. Compare `server_version` with the release you installed to catch a stale registration. Exit code `0` means the server negotiated MCP, returned the tool catalog and shut down cleanly. Register the verified executable and server path without either check flag.
 
 If a client reports a closed connection, reproduce its command and arguments after `--`. Run the check from that client's working directory or specify it with `--cwd`. For example, this PowerShell command tests whether a registration using bare `python` can launch from the checkout.
 
@@ -194,7 +194,7 @@ If a client reports a closed connection, reproduce its command and arguments aft
 py -3 scripts/shotcut_mcp_server.py --check-client --cwd (Get-Location).Path -- python ./scripts/shotcut_mcp_server.py
 ```
 
-The check inherits the terminal environment. If it fails, inspect `stage` (`launch`, `initialize` or `tools/list`) and `stderr`. A WindowsApps alias with exit code `9009` usually means the client needs a different Python path. For macOS or Linux, use `python3` and pass the client's actual command after `--`.
+The check inherits the terminal environment. If it fails, inspect `stage` and `stderr`. A failure at `launch`, `initialize` or `tools/list` identifies where the connection stopped. At `shutdown` the catalog loaded but the server failed to exit cleanly. Check `exit_code` and the last diagnostic lines before registering it. A WindowsApps alias with exit code `9009` usually means the client needs a different Python path. For macOS or Linux, use `python3` and pass the client's actual command after `--`.
 
 The readiness check runs the version commands for Shotcut, Melt, FFprobe, and FFmpeg. If one fails, inspect its path and error in the JSON report.
 

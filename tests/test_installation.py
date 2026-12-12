@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts.shotcut_mcp_server import main
+from shotcut_mcp import __version__
 from shotcut_mcp.errors import ToolError
 from shotcut_mcp.server import LATEST_PROTOCOL_VERSION, SERVER_NAME
 from shotcut_mcp.tools import TOOLS
@@ -117,8 +118,22 @@ class InstallationCheckTests(unittest.TestCase):
                 ),
             )
         self.assertTrue(report["connected"], report)
+        self.assertEqual(report["server_version"], __version__)
         self.assertEqual(report["tool_count"], len(TOOLS))
         self.assertEqual(report["exit_code"], 0)
+
+    def test_client_check_rejects_failure_after_a_valid_catalog(self) -> None:
+        report = self.check_client(
+            sys.executable,
+            "-B",
+            "-c",
+            "import sys; from shotcut_mcp.server import main; main(); "
+            "print('shutdown failed', file=sys.stderr); sys.exit(17)",
+        )
+        self.assertFalse(report["connected"])
+        self.assertEqual(report["stage"], "shutdown")
+        self.assertEqual(report["exit_code"], 17)
+        self.assertIn("shutdown failed", report["stderr"])
 
     def test_client_check_rejects_a_repeating_catalog_cursor(self) -> None:
         program = f"""
