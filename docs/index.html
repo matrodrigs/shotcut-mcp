@@ -22,7 +22,7 @@
 
   <link rel="preload" href="./assets/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/visor.webp" as="image">
-  <link rel="stylesheet" href="./styles.css?v=a0cb8123">
+  <link rel="stylesheet" href="./styles.css?v=7a8cc987">
   <script src="./site.js?v=9089ecfe" defer></script>
 
   <script type="application/ld+json">
@@ -97,7 +97,7 @@
           <p>Ask your AI assistant to trim clips, add titles, and render video. Shotcut MCP keeps your timeline local and editable in Shotcut.</p>
           <div class="actions">
             <a class="button primary" href="#install">Get started <svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-arrow"/></svg></a>
-            <a class="button watch" href="./assets/shotcut-mcp-demo.mp4" data-demo><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-play"/></svg> Watch demo</a>
+            <a class="button watch" href="./assets/shotcut-mcp-demo.mp4?v=8c06f80e" data-demo><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-play"/></svg> Watch demo</a>
           </div>
         </div>
       </div>
@@ -159,13 +159,13 @@
         <a class="inline" href="https://github.com/matrodrigs/shotcut-mcp/blob/main/docs/workflows.md">Read the workflow guide <svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-external"/></svg></a>
       </div>
       <figure class="original">
-        <a href="./assets/shotcut-mcp-demo.mp4" data-demo aria-label="Play Parallax">
-          <img src="./assets/shotcut-mcp-demo-poster.jpg" alt="A glowing ring rises above the water between two mountains during an eclipse" width="1920" height="1080" loading="lazy">
+        <a href="./assets/shotcut-mcp-demo.mp4?v=8c06f80e" data-demo aria-label="Play the Shotcut MCP workflow">
+          <img src="./assets/shotcut-mcp-demo-poster.jpg?v=6cb97e9c" alt="Three shots of an eclipse and a glowing portal arranged as glass slides" width="1920" height="1080" loading="lazy">
           <span><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-play"/></svg></span>
         </a>
         <figcaption>
-          <div><b>Parallax</b><span>00:36 &nbsp; / &nbsp; 1080p &nbsp; / &nbsp; 24 fps</span></div>
-          <p>A sci-fi short edited and rendered with Shotcut MCP.</p>
+          <div><b>From prompt to timeline</b><span>00:32 &nbsp; / &nbsp; 1080p &nbsp; / &nbsp; 24 fps</span></div>
+          <p>Watch three shots become a 12-second teaser cut to the music.</p>
         </figcaption>
       </figure>
     </section>
@@ -173,13 +173,13 @@
     <section class="wrap section split" id="tools">
       <div class="example-copy">
         <h2>What you can ask for</h2>
-        <p>Unzip <em>Parallax</em>, tell your assistant where to find the folder, and try one of these prompts.</p>
-        <a href="./assets/parallax.zip" class="inline" download><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-download"/></svg> Download Parallax <span>ZIP · 35 MB</span></a>
+        <p>Unzip the files and tell your assistant where to find them. Try the edit from the demo or make your own cut.</p>
+        <a href="./assets/parallax.zip?v=7a9b433f" class="inline" download="shotcut-mcp-teaser.zip"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-download"/></svg> Download teaser project <span>ZIP · 40 MB</span></a>
       </div>
       <div class="examples">
         <details name="examples">
-          <summary>Cut a 12-second teaser<svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-plus"/></svg></summary>
-          <div class="prompt"><blockquote>Cut from the eclipse to the gate, then end on the first pulse. Use 01-eclipse.mp4, 03-gate.mp4 and 05-pulse.mp4 in full. Save the 12-second cut as teaser.mlt at 1080p and 24 fps.</blockquote><button class="copy" type="button"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-copy"/></svg> <span aria-live="polite">Copy</span></button></div>
+          <summary>Make a teaser to the beat<svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-plus"/></svg></summary>
+          <div class="prompt"><blockquote>Make a 12-second teaser. Cut to the beat. End as the portal opens. Use the eclipse, gate and pulse clips from parallax.mlt and the two audio tracks in the result folder. Save a new teaser.mlt next to parallax.mlt.</blockquote><button class="copy" type="button"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-copy"/></svg> <span aria-live="polite">Copy</span></button></div>
         </details>
         <details name="examples">
           <summary>Add a title over the eclipse<svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-plus"/></svg></summary>
@@ -319,13 +319,12 @@
 
   <dialog aria-labelledby="demo-title">
     <div class="dialog-head">
-      <h2 id="demo-title">Parallax</h2>
-      <a href="./assets/parallax.zip" class="inline" download aria-label="Download the Parallax project and media as a ZIP"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-download"/></svg> Project ZIP</a>
+      <h2 id="demo-title">Workflow demo</h2>
       <form method="dialog"><button aria-label="Close demo" autofocus><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-close"/></svg></button></form>
     </div>
-    <video controls playsinline preload="none" poster="./assets/shotcut-mcp-demo-poster.jpg" aria-label="Parallax. During an eclipse, a flight over the ocean passes through a glowing portal to reveal a ringed planet. Music by Scott Buckley.">
-      <source src="./assets/shotcut-mcp-demo.mp4" type="video/mp4">
-      <a href="./assets/shotcut-mcp-demo.mp4">Open the video</a>
+    <video controls controlslist="nodownload" playsinline preload="none" poster="./assets/shotcut-mcp-demo-poster.jpg?v=6cb97e9c" aria-label="A request appears as someone types. Three shots snap into place to the beat and play as a 12-second teaser before the timeline appears in Shotcut. Music by Scott Buckley.">
+      <source src="./assets/shotcut-mcp-demo.mp4?v=8c06f80e" type="video/mp4">
+      <a href="./assets/shotcut-mcp-demo.mp4?v=8c06f80e">Open the video</a>
     </video>
   </dialog>
 </body>

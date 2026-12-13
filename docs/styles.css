@@ -335,7 +335,6 @@ dialog { padding: 0; background: #0c1318; border: none; width: min(92vw, 1100px,
 dialog::backdrop { background: #010608e0 }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; padding: 7px 10px 7px 22px }
 .dialog-head h2 { font-size: 1.1rem; letter-spacing: -.01em }
-.dialog-head .inline { margin: 0 12px 0 auto; min-height: 42px; font-size: .88rem }
 dialog video { aspect-ratio: 16/9; width: 100% }
 
 @media (hover: hover) {

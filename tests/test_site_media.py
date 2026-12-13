@@ -65,6 +65,37 @@ class SiteMediaTests(unittest.TestCase):
                 markers[-1].findtext("property[@name='end']"), "00:00:36.000"
             )
 
+    def test_download_includes_the_twelve_second_teaser_and_its_audio(self) -> None:
+        with ZipFile(ASSETS / "parallax.zip") as bundle:
+            teaser = ET.fromstring(bundle.read("result/teaser.mlt"))
+            self.assertNotIn("root", teaser.attrib)
+            self.assertEqual(teaser.find("profile").get("frame_rate_num"), "24")
+            self.assertEqual(teaser.find("tractor").get("out"), "287")
+            sources = {
+                producer.get("id"): producer.findtext("property[@name='resource']")
+                for producer in teaser.findall("producer")
+                if producer.findtext("property[@name='mlt_service']") != "color"
+            }
+            clips = [
+                (sources[entry.get("producer")], entry.get("in"), entry.get("out"))
+                for entry in teaser.findall("playlist/entry")
+                if entry.get("producer") in sources
+            ]
+            self.assertEqual(
+                clips,
+                [
+                    ("../01-eclipse.mp4", "0", "95"),
+                    ("../03-gate.mp4", "0", "95"),
+                    ("../05-pulse.mp4", "0", "95"),
+                    ("bed.flac", "0", "287"),
+                    ("effects.flac", "0", "287"),
+                ],
+            )
+            for name in sources.values():
+                path = name[3:] if name.startswith("../") else f"result/{name}"
+                self.assertGreater(bundle.getinfo(path).file_size, 0)
+            self.assertIn(b"Aphelion", bundle.read("result/credits.txt"))
+
     def test_prompt_examples_start_collapsed(self) -> None:
         examples = []
 

@@ -8,11 +8,11 @@ Create, edit, validate, preview, and render saved [Shotcut](https://www.shotcut.
 
 ## Demonstration
 
-**Parallax** is a 36-second sci-fi short edited and rendered with Shotcut MCP.
+Watch Shotcut MCP turn three clips into a 12-second teaser cut to the music.
 
-https://github.com/user-attachments/assets/064f3505-62f5-4f05-84b3-985cca8af291
+https://github.com/user-attachments/assets/c7e2d63e-4fc8-4500-b7ec-e869aa424bbd
 
-[Download project and media (ZIP, 35 MB)](docs/assets/parallax.zip)
+[Download the teaser project and media (ZIP, 40 MB)](docs/assets/parallax.zip)
 
 ## Quick start
 
@@ -99,6 +99,6 @@ See [Contributing](CONTRIBUTING.md) for the shared quality gate, real integratio
 
 Released under the [MIT License](LICENSE). This is an independent community project, not affiliated with or endorsed by Shotcut or the MLT project. Shotcut is a trademark of its respective owner; MLT is an independent open-source multimedia framework. This repository contains no Shotcut or MLT source code.
 
-*Parallax* uses edited excerpts of [“Aphelion” by Scott Buckley](https://www.scottbuckley.com.au/library/aphelion/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The demo and sample projects use edited excerpts of [“Aphelion” by Scott Buckley](https://www.scottbuckley.com.au/library/aphelion/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 <sub>Created by <a href="https://github.com/matrodrigs">matrodrigs</a>.</sub>
