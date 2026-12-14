@@ -237,9 +237,9 @@
     $server = (Resolve-Path -LiteralPath .\scripts\shotcut_mcp_server.py).Path
     $pythonExe = py -3 -c "import sys; print(sys.executable)"
     if ($LASTEXITCODE -ne 0 -or -not $pythonExe) { throw 'Check Python 3.10+.' }
-    &amp; $pythonExe $server --check
+    &amp; $pythonExe $server --human --check
     if ($LASTEXITCODE -ne 0) { throw 'Fix the runtime before registration.' }
-    &amp; $pythonExe $server --check-client -- $pythonExe $server
+    &amp; $pythonExe $server --human --check-client -- $pythonExe $server
     if ($LASTEXITCODE -ne 0) { throw 'Fix the connection before registration.' }
     codex mcp add shotcut -- $pythonExe $server
 }</code></pre></div>
@@ -252,8 +252,8 @@
     cd shotcut-mcp
     server="$PWD/scripts/shotcut_mcp_server.py"
     python_exe=$(python3 -c 'import sys; print(sys.executable)')
-    "$python_exe" "$server" --check
-    "$python_exe" "$server" --check-client -- "$python_exe" "$server"
+    "$python_exe" "$server" --human --check
+    "$python_exe" "$server" --human --check-client -- "$python_exe" "$server"
     codex mcp add shotcut -- "$python_exe" "$server"
 )</code></pre></div>
               </details>

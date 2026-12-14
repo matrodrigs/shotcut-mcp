@@ -58,9 +58,9 @@ Run the block for your platform from the root of your [source checkout](#source-
     $server = (Resolve-Path -LiteralPath .\scripts\shotcut_mcp_server.py).Path
     $pythonExe = py -3 -c "import sys; print(sys.executable)"
     if ($LASTEXITCODE -ne 0 -or -not $pythonExe) { throw 'Check Python 3.10+.' }
-    & $pythonExe $server --check
+    & $pythonExe $server --human --check
     if ($LASTEXITCODE -ne 0) { throw 'Fix the runtime before registration.' }
-    & $pythonExe $server --check-client -- $pythonExe $server
+    & $pythonExe $server --human --check-client -- $pythonExe $server
     if ($LASTEXITCODE -ne 0) { throw 'Fix the connection before registration.' }
     codex mcp add shotcut -- $pythonExe $server
 }
@@ -73,8 +73,8 @@ Run the block for your platform from the root of your [source checkout](#source-
     set -e
     server="$PWD/scripts/shotcut_mcp_server.py"
     python_exe=$(python3 -c 'import sys; print(sys.executable)')
-    "$python_exe" "$server" --check
-    "$python_exe" "$server" --check-client -- "$python_exe" "$server"
+    "$python_exe" "$server" --human --check
+    "$python_exe" "$server" --human --check-client -- "$python_exe" "$server"
     codex mcp add shotcut -- "$python_exe" "$server"
 )
 ```
@@ -105,9 +105,9 @@ Run the block for your platform from the root of your [source checkout](#source-
     $server = (Resolve-Path -LiteralPath .\scripts\shotcut_mcp_server.py).Path
     $pythonExe = py -3 -c "import sys; print(sys.executable)"
     if ($LASTEXITCODE -ne 0 -or -not $pythonExe) { throw 'Check Python 3.10+.' }
-    & $pythonExe $server --check
+    & $pythonExe $server --human --check
     if ($LASTEXITCODE -ne 0) { throw 'Fix the runtime before registration.' }
-    & $pythonExe $server --check-client -- $pythonExe $server
+    & $pythonExe $server --human --check-client -- $pythonExe $server
     if ($LASTEXITCODE -ne 0) { throw 'Fix the connection before registration.' }
     claude mcp add --transport stdio --scope user shotcut -- $pythonExe $server
 }
@@ -120,8 +120,8 @@ Run the block for your platform from the root of your [source checkout](#source-
     set -e
     server="$PWD/scripts/shotcut_mcp_server.py"
     python_exe=$(python3 -c 'import sys; print(sys.executable)')
-    "$python_exe" "$server" --check
-    "$python_exe" "$server" --check-client -- "$python_exe" "$server"
+    "$python_exe" "$server" --human --check
+    "$python_exe" "$server" --human --check-client -- "$python_exe" "$server"
     claude mcp add --transport stdio --scope user shotcut -- "$python_exe" "$server"
 )
 ```
@@ -137,8 +137,8 @@ Run both [installation checks](#verify-the-installation) from a [source checkout
 | Setting | Value |
 | --- | --- |
 | Name | `shotcut` |
-| Command | Absolute Python 3.10+ path returned by the successful connection check |
-| Argument | Absolute path to `scripts/shotcut_mcp_server.py` |
+| Command | Python path printed as `Command` after both checks pass |
+| Argument | Server path printed as `Argument` |
 
 Restart the MCP client or open a new task after registration.
 
@@ -155,7 +155,9 @@ Update it with `git pull --ff-only`, then reconnect the MCP client. This updates
 
 ## Verify the installation
 
-For a source checkout, run the following blocks from the repository root. The Codex and manual Claude Code instructions already include these checks.
+### Check a source checkout
+
+Run the block for your platform from the repository root. Manual setup for Codex and Claude Code already includes these checks. Keep `--human` for a short summary, or omit it for the full JSON report or an older checkout that lacks the option. Both formats use the same exit codes.
 
 **Windows PowerShell**
 
@@ -165,10 +167,12 @@ For a source checkout, run the following blocks from the repository root. The Co
     $server = (Resolve-Path -LiteralPath .\scripts\shotcut_mcp_server.py).Path
     $pythonExe = py -3 -c "import sys; print(sys.executable)"
     if ($LASTEXITCODE -ne 0 -or -not $pythonExe) { throw 'Check Python 3.10+.' }
-    & $pythonExe $server --check
+    & $pythonExe $server --human --check
     if ($LASTEXITCODE -ne 0) { throw 'Fix the runtime before registration.' }
-    & $pythonExe $server --check-client -- $pythonExe $server
+    & $pythonExe $server --human --check-client -- $pythonExe $server
     if ($LASTEXITCODE -ne 0) { throw 'Fix the connection before registration.' }
+    Write-Output "Command = $pythonExe"
+    Write-Output "Argument = $server"
 }
 ```
 
@@ -179,14 +183,15 @@ For a source checkout, run the following blocks from the repository root. The Co
     set -e
     server="$PWD/scripts/shotcut_mcp_server.py"
     python_exe=$(python3 -c 'import sys; print(sys.executable)')
-    "$python_exe" "$server" --check
-    "$python_exe" "$server" --check-client -- "$python_exe" "$server"
+    "$python_exe" "$server" --human --check
+    "$python_exe" "$server" --human --check-client -- "$python_exe" "$server"
+    printf 'Command = %s\nArgument = %s\n' "$python_exe" "$server"
 )
 ```
 
-The `--check` report includes the Python executable, version, detected media tools, diagnostic results and active path policy. Exit code `0` means `runtime_ready` is true. An untested version warning alone does not prevent registration.
+The `--check` JSON report includes the Python executable, version, detected media tools, diagnostic results and active path policy. Exit code `0` means `runtime_ready` is true. An untested version warning alone does not prevent registration.
 
-The `--check-client` report identifies the client working directory (`cwd`), executable, child exit code and the last 4 KiB of stderr. Compare `server_version` with the release you installed to catch a stale registration. Exit code `0` means the server negotiated MCP, returned the tool catalog and shut down cleanly. Register the verified executable and server path without either check flag.
+The `--check-client` JSON report identifies the client working directory (`cwd`), executable, child exit code and the last 4 KiB of stderr. Compare `server_version` with the release you installed to catch a stale registration. Exit code `0` means the server negotiated MCP, returned the tool catalog and shut down cleanly. Register the verified executable and server path without either check flag.
 
 If a client reports a closed connection, reproduce its command and arguments after `--`. Run the check from that client's working directory or specify it with `--cwd`. For example, this PowerShell command tests whether a registration using bare `python` can launch from the checkout.
 

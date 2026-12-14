@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import sys
 import threading
 import time
@@ -16,12 +17,17 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 if str(PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT))
 
+from shotcut_mcp import __version__  # noqa: E402
 from shotcut_mcp.errors import ToolError  # noqa: E402
 from shotcut_mcp.infrastructure.processes import (  # noqa: E402
     ClientDiagnostics,
     client_stdio,
 )
-from shotcut_mcp.platform import compatibility_doctor, status  # noqa: E402
+from shotcut_mcp.platform import (  # noqa: E402
+    CompatibilityReport,
+    compatibility_doctor,
+    status,
+)
 from shotcut_mcp.protocol import is_array, is_object  # noqa: E402
 from shotcut_mcp.server import (  # noqa: E402
     LATEST_PROTOCOL_VERSION,
@@ -169,6 +175,73 @@ def _check_client(command: list[str], cwd: Path) -> dict[str, object]:
     }
 
 
+_CHECK_DETAILS = "Run the same check without --human for details."
+
+
+def _display_version(value: object) -> str:
+    if isinstance(value, str) and len(value) <= 128:
+        match = re.fullmatch(
+            r"(?:(?:shotcut|melt|mlt)(?:\.exe)?\s+)?(\d+(?:\.\d+)+(?:[-+][\w.-]+)?)",
+            value,
+            re.IGNORECASE | re.ASCII,
+        )
+        if match:
+            return match[1]
+    return "(version unknown)"
+
+
+def _runtime_summary(doctor: CompatibilityReport | None) -> str:
+    lines = [f"Shotcut MCP {__version__} | Python {sys.version.split()[0]}"]
+    if doctor is None:
+        lines.append(
+            "Runtime check failed. Check your Shotcut settings and allowed folders."
+        )
+    elif doctor["runtime_ready"]:
+        checks = doctor["checks"]
+        shotcut = _display_version(checks["shotcut"].get("detected"))
+        mlt = _display_version(checks["mlt"].get("detected"))
+        lines.append(
+            f"Runtime checks passed. Shotcut {shotcut} and MLT {mlt} are ready."
+        )
+        if doctor["status"] == "untested":
+            lines.append(
+                "This version pair is untested. Validate and preview your project before export."
+            )
+        return "\n".join(lines)
+    else:
+        actions = {
+            "shotcut_unavailable": "Install Shotcut or check SHOTCUT_PATH.",
+            "mlt_unavailable": "Check the Melt executable bundled with Shotcut or set SHOTCUT_MELT_PATH.",
+            "ffmpeg_unavailable": "Check the bundled FFmpeg or set SHOTCUT_FFMPEG_PATH.",
+            "ffprobe_unavailable": "Check the bundled FFprobe or set SHOTCUT_FFPROBE_PATH.",
+            "repository_unavailable": "Check your Melt installation and MLT environment settings.",
+            "rnnoise_unavailable": "Check the RNNoise module in your Shotcut installation.",
+        }
+        lines.append("Runtime checks failed.")
+        lines.extend(
+            actions[issue["code"]]
+            for issue in doctor["issues"]
+            if issue["code"] in actions
+        )
+    return "\n".join([*lines, _CHECK_DETAILS])
+
+
+def _client_summary(report: dict[str, object]) -> str:
+    if report["connected"]:
+        version = _display_version(report.get("server_version"))
+        return (
+            f"Connected to Shotcut MCP {version}. Found {report['tool_count']} tools."
+        )
+    stage = str(report["stage"])
+    action = {
+        "launch": "Check the Python executable and working directory.",
+        "initialize": "Check the Python version and server script path.",
+        "tools/list": "Check that the command launches the intended Shotcut MCP version.",
+        "shutdown": "Check the server exit code and error log before registering.",
+    }[stage]
+    return f"Connection check failed at {stage}. {action}\n{_CHECK_DETAILS}"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     if argv is None:
         argv = sys.argv[1:]
@@ -179,9 +252,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--human",
+        action="store_true",
+        help="show a short installation check summary instead of JSON",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
-        help="print Python and Shotcut readiness as JSON, then exit without starting MCP",
+        help="check Python and Shotcut readiness, then exit without starting MCP",
     )
     parser.add_argument(
         "--check-client",
@@ -197,6 +275,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="exact client command and arguments after --",
     )
     args = parser.parse_args(argv)
+    if args.human and not (args.check or args.check_client):
+        parser.error("--human requires --check or --check-client")
     if args.check_client:
         command = args.command[1:] if args.command[:1] == ["--"] else args.command
         if args.check or not command:
@@ -204,7 +284,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "--check-client requires a launch command after -- and is separate from --check"
             )
         connection = _check_client(command, (args.cwd or Path.cwd()).resolve())
-        print(json.dumps(connection, indent=2))
+        print(
+            _client_summary(connection)
+            if args.human
+            else json.dumps(connection, indent=2)
+        )
         return 0 if connection["connected"] else 1
     if args.cwd or args.command or not args.check:
         parser.error("--cwd and a launch command require --check-client")
@@ -213,6 +297,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "python": {"executable": sys.executable, "version": sys.version.split()[0]},
         "runtime_ready": False,
     }
+    doctor = None
     try:
         runtime = status()
         report["runtime"] = runtime
@@ -221,7 +306,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         report["runtime_ready"] = doctor["runtime_ready"]
     except ToolError as exc:
         report["error"] = str(exc)
-    print(json.dumps(report, ensure_ascii=True, indent=2))
+    print(_runtime_summary(doctor) if args.human else json.dumps(report, indent=2))
     return 0 if report["runtime_ready"] else 1
 
 

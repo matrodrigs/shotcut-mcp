@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Add `--human` to `--check` or `--check-client` for a short installation summary and next steps. Both checks still return JSON by default.
+
 ## 2.1.0 (2026-12-12)
 
 ### Added

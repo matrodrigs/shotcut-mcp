@@ -8,7 +8,7 @@ import re
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -49,12 +49,101 @@ class InstallationCheckTests(unittest.TestCase):
                 self.assertNotIn("/absolute/path", block)
                 self.assertNotIn("path\\to", block)
                 self.assertLess(
-                    block.index(" --check\n"),
-                    block.index(f" --check-client -- {launch}\n"),
+                    block.index(" --human --check\n"),
+                    block.index(f" --human --check-client -- {launch}\n"),
                 )
                 self.assertLess(
                     block.index(" --check-client "), block.index(" mcp add ")
                 )
+
+    def test_human_requires_a_check_and_keeps_mcp_stdout_clean(self) -> None:
+        output = io.StringIO()
+        with (
+            patch("scripts.shotcut_mcp_server.serve_main") as server,
+            redirect_stdout(output),
+            redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as error,
+        ):
+            main(["--human"])
+        self.assertEqual(error.exception.code, 2)
+        self.assertEqual(output.getvalue(), "")
+        server.assert_not_called()
+
+    def human_check(self, *args: str, expected_code: int = 0) -> str:
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = main(["--human", *args])
+        self.assertEqual(code, expected_code, output.getvalue())
+        return output.getvalue()
+
+    def test_human_runtime_check_preserves_nonblocking_warning(self) -> None:
+        doctor = {
+            "runtime_ready": True,
+            "status": "untested",
+            "checks": {
+                "shotcut": {"detected": "Shotcut 27.1.0"},
+                "mlt": {"detected": "melt.exe 7.41.0"},
+            },
+            "issues": [{"code": "untested_runtime", "severity": "warning"}],
+        }
+        with (
+            patch("scripts.shotcut_mcp_server.status", return_value={}),
+            patch(
+                "scripts.shotcut_mcp_server.compatibility_doctor", return_value=doctor
+            ),
+        ):
+            summary = self.human_check("--check")
+        self.assertIn(f"Shotcut MCP {__version__}", summary)
+        self.assertIn(f"Python {sys.version.split()[0]}", summary)
+        self.assertIn("Shotcut 27.1.0", summary)
+        self.assertIn("MLT 7.41.0", summary)
+        self.assertIn("untested", summary.lower())
+        self.assertNotIn("connected", summary.lower())
+
+    def test_human_runtime_failure_gives_recovery_without_raw_errors(self) -> None:
+        doctor = {
+            "runtime_ready": False,
+            "status": "failed",
+            "issues": [{"code": "mlt_unavailable", "message": "private details"}],
+        }
+        with (
+            patch("scripts.shotcut_mcp_server.status", return_value={}),
+            patch(
+                "scripts.shotcut_mcp_server.compatibility_doctor", return_value=doctor
+            ),
+        ):
+            summary = self.human_check("--check", expected_code=1)
+        self.assertIn("SHOTCUT_MELT_PATH", summary)
+        self.assertNotIn("private details", summary)
+        with patch(
+            "scripts.shotcut_mcp_server.status", side_effect=ToolError("private path")
+        ):
+            summary = self.human_check("--check", expected_code=1)
+        self.assertIn("without --human", summary)
+        self.assertNotIn("private path", summary)
+
+    def test_human_client_check_reports_connected_version_and_tool_count(self) -> None:
+        server = Path(__file__).resolve().parents[1] / "scripts/shotcut_mcp_server.py"
+        summary = self.human_check(
+            "--check-client", "--", sys.executable, "-B", str(server)
+        )
+        self.assertIn(f"Shotcut MCP {__version__}", summary)
+        self.assertIn(f"{len(TOOLS)} tools", summary)
+        self.assertNotIn(str(server), summary)
+        self.assertNotIn("ready to edit", summary.lower())
+
+    def test_human_client_failure_keeps_child_output_private(self) -> None:
+        summary = self.human_check(
+            "--check-client",
+            "--",
+            sys.executable,
+            "-c",
+            "import sys; sys.stderr.write('private details'); sys.exit(17)",
+            expected_code=1,
+        )
+        self.assertIn("initialize", summary)
+        self.assertIn("without --human", summary)
+        self.assertNotIn("private details", summary)
 
     def check_client(self, *command: str) -> dict[str, object]:
         output = io.StringIO()
