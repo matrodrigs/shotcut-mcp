@@ -16,7 +16,35 @@ PHOTOS = {
 }
 
 
+def jpeg_size(data: bytes) -> tuple[int, int]:
+    height, width = struct.unpack_from(">HH", data, data.index(b"\xff\xc0") + 5)
+    return width, height
+
+
 class SiteMediaTests(unittest.TestCase):
+    def test_shared_links_use_the_same_public_preview_image(self) -> None:
+        tags = {}
+
+        def record(tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            if tag == "meta":
+                meta = dict(attrs)
+                tags[meta.get("property") or meta.get("name")] = meta.get("content")
+
+        parser = HTMLParser()
+        with patch.object(parser, "handle_starttag", record):
+            parser.feed((ASSETS.parent / "index.html").read_text(encoding="utf-8"))
+        self.assertEqual(tags["twitter:card"], "summary_large_image")
+        self.assertEqual(tags["twitter:image"], tags["og:image"])
+        self.assertEqual(tags["twitter:image:alt"], tags["og:image:alt"])
+        self.assertTrue(tags["og:image:alt"])
+        base = "https://matrodrigs.github.io/shotcut-mcp/assets/"
+        self.assertTrue(tags["og:image"].startswith(base))
+        jpeg = (ASSETS / tags["og:image"].removeprefix(base)).read_bytes()
+        self.assertEqual(
+            jpeg_size(jpeg),
+            (int(tags["og:image:width"]), int(tags["og:image:height"])),
+        )
+
     def test_parallax_download_contains_the_editable_timeline_and_its_media(
         self,
     ) -> None:
@@ -127,10 +155,7 @@ class SiteMediaTests(unittest.TestCase):
             for shot in PHOTOS:
                 with self.subTest(shot=shot):
                     self.assertIn(f"{shot}.jpg", resources)
-                    jpeg = bundle.read(f"{shot}.jpg")
-                    start_of_frame = jpeg.index(b"\xff\xc0")
-                    height, width = struct.unpack_from(">HH", jpeg, start_of_frame + 5)
-                    self.assertEqual((width, height), size)
+                    self.assertEqual(jpeg_size(bundle.read(f"{shot}.jpg")), size)
 
                     webp = (ASSETS / f"{shot}.webp").read_bytes()
                     self.assertEqual(webp[8:16], b"WEBPVP8 ")
