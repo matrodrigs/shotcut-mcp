@@ -40,5 +40,16 @@ async page => {
     await section.locator("code").waitFor({ state: "visible" });
   }
   await page.locator(".verify summary").click();
-  await page.locator(".verify blockquote").waitFor({ state: "visible" });
+  await page.locator(".verify a[href='#tools']").click();
+  const prompt = page.locator("#tools details[open] blockquote");
+  await prompt.waitFor({ state: "visible" });
+  if (!(await prompt.textContent()).includes("Hello, Shotcut")) {
+    throw new Error("The first edit must work without the teaser download");
+  }
+  await page.locator("#title-preview summary").click();
+  await page.locator("#title-preview blockquote").waitFor({ state: "visible" });
+  if (!(await prompt.textContent()).includes("result/teaser.mlt")) throw new Error("Missing teaser exercise");
+  if (!await page.locator("#tools a[download]").isVisible()) {
+    throw new Error("The teaser should be available next to the first prompt");
+  }
 }

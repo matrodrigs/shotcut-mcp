@@ -36,7 +36,7 @@
     ],
     "defaultPrompt": [
       "Check readiness and source quality. Distinguish version warnings from runtime failures and missing media.",
-      "Compare my footage, create an edit that fits my brief, and preview cuts with captions and sound.",
+      "Make a new 5-second Shotcut project. Fade in “Hello, Shotcut” in white on black. Preview it and keep the title editable.",
       "Check my export settings, render H.264, monitor progress and deliver the verified video and exact editable project."
     ]
   }

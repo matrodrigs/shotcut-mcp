@@ -29,7 +29,7 @@
   <link rel="preload" href="./assets/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/visor.webp" as="image">
   <link rel="stylesheet" href="./styles.css?v=710341cb">
-  <script src="./site.js?v=9089ecfe" defer></script>
+  <script src="./site.js?v=ba25bec6" defer></script>
 
   <script type="application/ld+json">
   {
@@ -179,17 +179,21 @@
     <section class="wrap section split" id="tools">
       <div class="example-copy">
         <h2>What you can ask for</h2>
-        <p>Unzip the files and tell your assistant where to find them. Try the edit from the demo or make your own cut.</p>
+        <p>Start with a title in an empty folder. For the other prompts, unzip the teaser and tell your assistant where to find it.</p>
         <a href="./assets/parallax.zip?v=7a9b433f" class="inline" download="shotcut-mcp-teaser.zip"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-download"/></svg> Download teaser project <span>ZIP · 40 MB</span></a>
       </div>
       <div class="examples">
+        <details name="examples" id="first-title">
+          <summary>Create a title from scratch<svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-plus"/></svg></summary>
+          <div class="prompt"><blockquote>Make a new 5-second Shotcut project. Fade in “Hello, Shotcut” in white on black. Preview it and keep the title editable.</blockquote><button class="copy" type="button"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-copy"/></svg> <span aria-live="polite">Copy</span></button></div>
+        </details>
         <details name="examples">
           <summary>Make a teaser to the beat<svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-plus"/></svg></summary>
           <div class="prompt"><blockquote>Make a 12-second teaser. Cut to the beat. End as the portal opens. Use the eclipse, gate and pulse clips from parallax.mlt and the two audio tracks in the result folder. Save a new teaser.mlt next to parallax.mlt.</blockquote><button class="copy" type="button"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-copy"/></svg> <span aria-live="polite">Copy</span></button></div>
         </details>
-        <details name="examples">
-          <summary>Add a title over the eclipse<svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-plus"/></svg></summary>
-          <div class="prompt"><blockquote>Preview “Beyond the Gate” below the eclipse in parallax.mlt. Fade the title in over 12 frames and out over the last 12 frames before the cut to the ocean. Leave the project unchanged.</blockquote><button class="copy" type="button"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-copy"/></svg> <span aria-live="polite">Copy</span></button></div>
+        <details name="examples" id="title-preview">
+          <summary>Preview a title over the eclipse<svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-plus"/></svg></summary>
+          <div class="prompt"><blockquote>In result/teaser.mlt, preview the title “Beyond the Gate” below the eclipse. Show me the before and after side by side at 2 seconds. Leave the project unchanged.</blockquote><button class="copy" type="button"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-copy"/></svg> <span aria-live="polite">Copy</span></button></div>
         </details>
         <details name="examples">
           <summary>Bring out the sound of the portal<svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-plus"/></svg></summary>
@@ -290,6 +294,7 @@ codex plugin add shotcut-mcp@matrodrigs</code></pre></div>
               <div>
                 <p>Send this prompt in a new chat.</p>
                 <div class="prompt"><blockquote>Run shotcut_status and shotcut_doctor. Tell me if I’m ready to edit and how to fix any failed checks.</blockquote><button class="copy" type="button"><svg class="i" aria-hidden="true" width="20" height="20"><use href="#i-copy"/></svg> <span aria-live="polite">Copy</span></button></div>
+                <p>Ready? <a href="#tools" id="first-edit">Create your first title without footage.</a></p>
               </div>
             </details>
           </div>

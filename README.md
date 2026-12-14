@@ -35,17 +35,15 @@ Open a new chat and ask your assistant.
 
 Resolve failed runtime checks before editing. See [troubleshooting](docs/installation.md#troubleshooting-and-recovery) for recovery steps.
 
-### 3. Make your first edit
+### 3. Create your first title
 
-Provide the source folder and the destination for the saved project, then describe your edit:
+Choose an empty folder for the project and try this prompt. You can start without any footage.
 
 ```text
-Create a 1920×1080, 30 fps Shotcut project from every video in this folder.
-Put narration on A1, add 12-frame crossfades, and save it as documentary.mlt.
-Generate a contact sheet so I can review the edit before exporting.
+Make a new 5-second Shotcut project. Fade in “Hello, Shotcut” in white on black. Preview it and keep the title editable.
 ```
 
-You can request adjustments in ordinary language. See the [editing workflow and example prompts](docs/workflows.md) for subtitles, quality analysis, effects, and delivery.
+Open the new `.mlt` file in Shotcut to change the text or adjust the fade. For a project with footage and music, try the [teaser](#demonstration) or explore [more example prompts](docs/workflows.md).
 
 ## Features
 

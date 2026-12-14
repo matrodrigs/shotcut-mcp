@@ -5,6 +5,7 @@
 ### Added
 
 - Add `--human` to `--check` or `--check-client` for a short installation summary and next steps. Both checks still return JSON by default.
+- Create an editable five-second title without source footage using the new starter prompt in the Codex plugin.
 
 ## 2.1.0 (2026-12-12)
 

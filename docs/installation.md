@@ -183,7 +183,7 @@ After connecting your client, open a new chat and ask your assistant.
 
 > Run shotcut_status and shotcut_doctor. Tell me if I’m ready to edit and how to fix any failed checks.
 
-For a failed check, see [troubleshooting](#troubleshooting-and-recovery).
+If the checks pass, [create your first title](../README.md#3-create-your-first-title) without downloading any media. For a failed check, see [troubleshooting](#troubleshooting-and-recovery).
 
 ### Check a source checkout
 

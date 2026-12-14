@@ -248,6 +248,10 @@
     });
   }
 
+  $("#first-edit").addEventListener("click", () => {
+    $("#first-title").open = true;
+  });
+
   const tabs = $$(".tabs a");
   function select(active) {
     for (const tab of tabs) {

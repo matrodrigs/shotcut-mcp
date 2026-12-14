@@ -34,6 +34,14 @@ class InstallationGuideTests(unittest.TestCase):
         self.assertIn(f'<code id="codex-plugin-command">{commands}</code>', self.site)
         self.assertIn(f"```bash\n{commands}\n```", self.guide)
 
+    def test_first_edit_is_available_without_the_sample_project(self) -> None:
+        plugin = json.loads((self.root / ".codex-plugin/plugin.json").read_bytes())
+        prompts = plugin["interface"]["defaultPrompt"]
+        (prompt,) = [text for text in prompts if "Hello, Shotcut" in text]
+        self.assertNotIn("teaser.mlt", prompt)
+        self.assertIn(f"<blockquote>{prompt}</blockquote>", self.site)
+        self.assertIn(prompt, (self.root / "README.md").read_text(encoding="utf-8"))
+
     def test_manual_checks_show_the_paths_needed_to_register_other_clients(
         self,
     ) -> None:
