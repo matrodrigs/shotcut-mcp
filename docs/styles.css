@@ -305,7 +305,7 @@ blockquote { text-wrap: pretty; line-height: 1.55; font-size: 1.04rem; overflow-
 .copy .i { height: 16px; width: 16px }
 
 #install { background: #e9efef; color: #0f191e; --copy: #3e525a; --line: #bacaca; --orange: #b03b10; color-scheme: light }
-.intro { align-items: center }
+.intro { align-items: center; grid-template-columns: 1fr auto }
 .intro p { margin-top: 0 }
 .setup { border-block: 1px solid var(--line); padding-block: clamp(36px, 4.3vw, 68px); margin-top: 44px; grid-template-columns: 4fr 7fr }
 .tabs a { font-size: 1.25rem; padding: 20px 0; font-weight: 550; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); color: var(--copy); letter-spacing: -.03em }
@@ -315,15 +315,18 @@ blockquote { text-wrap: pretty; line-height: 1.55; font-size: 1.04rem; overflow-
 .tabs a[aria-selected=true] .i { visibility: visible }
 .instructions { overflow-wrap: anywhere }
 .instructions h3 { font-size: clamp(1.5rem, 2vw, 2.2rem) }
-.instructions .button { background-color: var(--coal); color: var(--paper); margin-top: 22px }
+.instructions .button { background-color: var(--coal); color: var(--paper); margin-block: 22px 12px }
 .instructions .codeblock { display: block; background: #10181e; color: var(--paper); margin-block: 22px 18px; position: relative; padding: 54px 24px 22px }
 .codeblock .copy { position: absolute; top: 12px; right: 14px }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2 }
-.instructions summary { font-size: 1.05rem }
+.instructions summary { font-size: 1.05rem; padding-block: 20px }
+.manual { padding-left: 20px }
+.manual details:last-child { border-bottom: 0 }
+.section .manual p { margin-bottom: 0 }
 .instructions dl { display: grid; grid-template-columns: auto 1fr; gap: 14px 24px; margin: 20px 0 }
 .instructions dt { font-weight: 650 }
-.verify h3 { margin-top: 32px; font-size: 1.16rem }
-.verify .prompt { margin: 16px 0 0; background: #d7e2e3; align-items: center }
+.section .verify p:first-child { margin-bottom: 14px }
+.verify .prompt { margin-bottom: 14px; background: #d7e2e3; align-items: center }
 .verify .copy { border-color: #667c82 }
 .more { display: flex; justify-content: space-between; gap: 20px }
 

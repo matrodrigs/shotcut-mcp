@@ -1,10 +1,8 @@
 # Shotcut MCP
 
-<p><samp>Local video editing through the Model Context Protocol.</samp></p>
+Edit video with Claude, Codex, or another MCP client. Ask for cuts, titles, and transitions, preview the changes, then fine-tune the timeline in [Shotcut](https://www.shotcut.org/). Your project stays on your computer as an editable `.mlt` file.
 
-Create, edit, validate, preview, and render saved [Shotcut](https://www.shotcut.org/) projects through your AI assistant. The result stays an editable `.mlt` timeline, with transactional writes that protect the project as you work.
-
-[Demonstration](#demonstration) · [Quick start](#quick-start) · [Documentation](#documentation) · [Migrating from 1.x](docs/migration-v2.md) · [Website](https://matrodrigs.github.io/shotcut-mcp/)
+[Demonstration](#demonstration) · [Quick start](#quick-start) · [Documentation](#documentation) · [Website](https://matrodrigs.github.io/shotcut-mcp/)
 
 ## Demonstration
 
@@ -12,7 +10,7 @@ Watch Shotcut MCP turn three clips into a 12-second teaser cut to the music.
 
 https://github.com/user-attachments/assets/c7e2d63e-4fc8-4500-b7ec-e869aa424bbd
 
-[Download the teaser project and media (ZIP, 40 MB)](docs/assets/parallax.zip)
+[Download the teaser project and media (ZIP, 40 MB)](docs/assets/parallax.zip). Unzip it and open `result/teaser.mlt` in Shotcut to explore the timeline before setting up MCP.
 
 ## Quick start
 
@@ -22,18 +20,18 @@ You need **Python 3.10+**, **Shotcut** (recommended **26.11.15**, bundled MLT **
 
 | Client | Installation |
 | --- | --- |
+| Codex | [Install the plugin](https://matrodrigs.github.io/shotcut-mcp/#setup-codex) with two terminal commands. See [requirements and manual setup](docs/installation.md#codex). |
+| Claude Code | [Install from the marketplace](docs/installation.md#claude-code) and run `/reload-plugins`. |
 | Claude Desktop / MCPB-compatible client | Follow the [MCPB installation and update guide](docs/installation.md#claude-desktop-and-mcpb). |
-| Codex | Clone the repository and [register the local server](docs/installation.md#codex). |
-| Claude Code | Run `/plugin marketplace add matrodrigs/shotcut-mcp`, then `/plugin install shotcut-mcp@matrodrigs` and `/reload-plugins`. [Details and manual setup](docs/installation.md#claude-code). |
 | Other MCP client | Configure a [local stdio server](docs/installation.md#other-mcp-clients). |
 
-The [installation guide](docs/installation.md) includes commands for Windows, macOS, and Linux. No `pip install` is required to run the server. For a source checkout, run both [installation checks](docs/installation.md#verify-the-installation). `--check` verifies Python and Shotcut. `--check-client` launches the exact client command, negotiates MCP and counts the tools before registration.
+For a source checkout, run both [installation checks](docs/installation.md#check-a-source-checkout) before registering the server.
 
 ### 2. Check readiness
 
-Ask your assistant:
+Open a new chat and ask your assistant.
 
-> Run shotcut_status and shotcut_doctor. Report tool paths, versions, and failed runtime checks.
+> Run shotcut_status and shotcut_doctor. Tell me if I’m ready to edit and how to fix any failed checks.
 
 Resolve failed runtime checks before editing. See [troubleshooting](docs/installation.md#troubleshooting-and-recovery) for recovery steps.
 

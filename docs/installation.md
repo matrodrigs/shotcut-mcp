@@ -29,26 +29,33 @@ After an upgrade, run `shotcut_doctor`: an `untested` result is a version warnin
 
 | Client | Setup |
 | --- | --- |
-| [Claude Desktop / MCPB](#claude-desktop-and-mcpb) | Packaged extension |
-| [Codex](#codex) | Native CLI registration |
+| [Codex](#codex) | Plugin or [manual setup](#manual-codex-setup) |
 | [Claude Code](#claude-code) | Plugin marketplace |
+| [Claude Desktop / MCPB](#claude-desktop-and-mcpb) | Packaged extension |
 | [Other MCP clients](#other-mcp-clients) | Standard MCP `stdio` |
-
-## Claude Desktop and MCPB
-
-Install Python and Shotcut first. The MCPB contains this server; it does not bundle Python or Shotcut. On Windows, `python --version` must find a supported Python; on macOS, use `python3 --version`. If Windows opens the Microsoft Store, follow [Python discovery](#python-discovery-on-windows) before installing. No repository clone or `pip install` is needed for this route.
-
-1. Download `shotcut-mcp-X.Y.Z.mcpb` from the [latest release](https://github.com/matrodrigs/shotcut-mcp/releases/latest).
-2. In Claude Desktop, open **Settings → Extensions → Advanced settings → Install Extension…** and select the package. Follow the installation prompts.
-3. Enable the extension and start a new conversation, then run the readiness check below.
-
-These controls follow the [official Claude Desktop extension guide](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop). Organizations can restrict custom extensions; use the administrator's deployment route when the installation control is unavailable. Other MCPB clients provide their own package installer.
-
-To update a manually installed package, download the new MCPB and install it through the same extension settings. Check the installed version in that panel and reconnect before running the readiness check. Updating a source checkout does not update an installed MCPB.
 
 ## Codex
 
-Run the block for your platform from the root of your [source checkout](#source-checkout). It resolves the actual Python and server paths, checks Shotcut and tests the same command over MCP stdio. Registration runs only if both checks succeed.
+Use one setup method. If you already registered a server named `shotcut` manually, Codex can prioritize that registration over the plugin. [Check your existing connection](#verify-the-installation) before installing another copy.
+
+### Install the plugin
+
+With Git and the Codex CLI installed, confirm that `python --version` reports Python 3.10 or newer. If only `py -3` or `python3` works, or your CLI lacks `codex plugin`, use [manual setup](#manual-codex-setup).
+
+Run both commands in a terminal. The sparse checkout includes the marketplace and plugin files, scripts and server code. It skips the website and video assets.
+
+```bash
+codex plugin marketplace add matrodrigs/shotcut-mcp --sparse .claude-plugin --sparse .codex-plugin --sparse scripts --sparse shotcut_mcp
+codex plugin add shotcut-mcp@matrodrigs
+```
+
+Open a new chat and [check your connection](#verify-the-installation). To refresh the marketplace, run `codex plugin marketplace upgrade matrodrigs`, then run `codex plugin add shotcut-mcp@matrodrigs` again and check the active version.
+
+### Manual Codex setup
+
+For a new installation, use the [lightweight checkout](#source-checkout). If you already have the repository, open its root folder in a terminal.
+
+Run the block for your platform. It registers the server with Codex CLI only after checking Shotcut and testing the exact Python command over MCP stdio.
 
 **Windows PowerShell**
 
@@ -130,9 +137,21 @@ From a source checkout, Claude Code can also use the checked-in `.mcp.json` as p
 
 </details>
 
+## Claude Desktop and MCPB
+
+Install Python and Shotcut first. The MCPB contains this server; it does not bundle Python or Shotcut. On Windows, `python --version` must find a supported Python; on macOS, use `python3 --version`. If Windows opens the Microsoft Store, follow [Python discovery](#python-discovery-on-windows) before installing. No repository clone or `pip install` is needed for this route.
+
+1. Download `shotcut-mcp-X.Y.Z.mcpb` from the [latest release](https://github.com/matrodrigs/shotcut-mcp/releases/latest).
+2. In Claude Desktop, open **Settings → Extensions → Advanced settings → Install Extension…** and select the package. Follow the installation prompts.
+3. Enable the extension and start a new conversation, then run the readiness check below.
+
+These controls follow the [official Claude Desktop extension guide](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop). Organizations can restrict custom extensions; use the administrator's deployment route when the installation control is unavailable. Other MCPB clients provide their own package installer.
+
+To update a manually installed package, download the new MCPB and install it through the same extension settings. Check the installed version in that panel and reconnect before running the readiness check. Updating a source checkout does not update an installed MCPB.
+
 ## Other MCP clients
 
-Run both [installation checks](#verify-the-installation) from a [source checkout](#source-checkout) before configuring a local `stdio` server.
+Run both [installation checks](#check-a-source-checkout) from a [source checkout](#source-checkout) before configuring a local `stdio` server.
 
 | Setting | Value |
 | --- | --- |
@@ -144,16 +163,27 @@ Restart the MCP client or open a new task after registration.
 
 ## Source checkout
 
-For direct stdio registration, clone the repository; no `pip install` is required:
+If you already have a checkout, open its root folder and skip the clone steps. For a new installation, choose a folder that does not already contain `shotcut-mcp`. Run each command only if the previous one succeeded. Git gets the latest server and scripts without the website or demo media. No `pip install` is required.
 
 ```bash
-git clone https://github.com/matrodrigs/shotcut-mcp.git
+git clone --depth 1 --filter=blob:none --sparse https://github.com/matrodrigs/shotcut-mcp.git
+git -C shotcut-mcp sparse-checkout set scripts shotcut_mcp
 cd shotcut-mcp
 ```
 
-Update it with `git pull --ff-only`, then reconnect the MCP client. This updates only clients registered against that checkout; installed MCPB packages have their own update route.
+Keep this folder in place after [connecting your client](#choose-your-client). The lightweight checkout omits the guides and sample project. Use the [online README](https://github.com/matrodrigs/shotcut-mcp#readme) to access them.
+
+To update, run `git pull --ff-only` inside the folder and reconnect the client. Installed MCPB packages [update separately](#claude-desktop-and-mcpb).
+
+For development or if your Git version lacks sparse checkout, use `git clone https://github.com/matrodrigs/shotcut-mcp.git` for a full checkout instead.
 
 ## Verify the installation
+
+After connecting your client, open a new chat and ask your assistant.
+
+> Run shotcut_status and shotcut_doctor. Tell me if I’m ready to edit and how to fix any failed checks.
+
+For a failed check, see [troubleshooting](#troubleshooting-and-recovery).
 
 ### Check a source checkout
 
@@ -203,10 +233,6 @@ The check inherits the terminal environment. If it fails, inspect `stage` and `s
 
 The readiness check runs the version commands for Shotcut, Melt, FFprobe, and FFmpeg. If one fails, inspect its path and error in the JSON report.
 
-Ask your MCP client:
-
-> Run shotcut_status and shotcut_doctor. Report tool paths, versions, failed runtime checks, and active path policy.
-
 `shotcut_status` reports executable paths and versions. `shotcut_doctor` diagnoses the Shotcut/MLT pair, repository startup, RNNoise, and optional FFmpeg analyzers.
 
 ## Python discovery on Windows
@@ -220,7 +246,7 @@ py -3 -c "import sys; print(sys.version); print(sys.executable)"
 
 If `py` finds Python 3.10+, use the printed executable path in manual MCP registration. If only an absolute Python path works, use it to obtain `sys.executable` in the PowerShell blocks above instead of invoking `py -3`.
 
-If neither command works, locate or install Python 3.10+ for the same Windows user who runs the MCP client. The packaged MCPB and default Claude Code adapter launch `python` on Windows, so those routes also require `python --version` to work: correct `PATH` or the Windows **App execution aliases**, then restart the MCP client. An unavailable `python` alias alone does not mean that Python is absent.
+If neither command works, locate or install Python 3.10+ for the same Windows user who runs the MCP client. The MCPB and the Codex and Claude Code plugins launch `python` on Windows. If `python --version` fails, correct `PATH` or the Windows **App execution aliases**, then restart the MCP client. An unavailable `python` alias alone does not mean that Python is absent.
 
 ## Troubleshooting and recovery
 

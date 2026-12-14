@@ -12,7 +12,7 @@ git config core.hooksPath .githooks
 python -B scripts/check_ci.py all
 ```
 
-Use the interpreter verified by the [installation check](docs/installation.md#verify-the-installation). On Windows, substitute `py -3` or its reported executable path if `python` is a Store alias.
+Use the interpreter verified by the [installation check](docs/installation.md#check-a-source-checkout). On Windows, substitute `py -3` or its reported executable path if `python` is a Store alias.
 
 The shared runner checks types, formatting, dead code, tests, and release contracts. On Windows it uses a temporary drive alias to exercise canonical paths. Real Shotcut integration is opt-in locally and required by CI; use temporary media and outputs.
 

@@ -19,22 +19,67 @@ from shotcut_mcp.server import LATEST_PROTOCOL_VERSION, SERVER_NAME
 from shotcut_mcp.tools import TOOLS
 
 
-class InstallationCheckTests(unittest.TestCase):
+class InstallationGuideTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    guide = (root / "docs/installation.md").read_text(encoding="utf-8")
+    site = (root / "docs/index.html").read_text(encoding="utf-8")
+
+    def test_codex_plugin_install_includes_both_manifests_and_the_server(self) -> None:
+        commands = (
+            "codex plugin marketplace add matrodrigs/shotcut-mcp "
+            "--sparse .claude-plugin --sparse .codex-plugin "
+            "--sparse scripts --sparse shotcut_mcp\n"
+            "codex plugin add shotcut-mcp@matrodrigs"
+        )
+        self.assertIn(f'<code id="codex-plugin-command">{commands}</code>', self.site)
+        self.assertIn(f"```bash\n{commands}\n```", self.guide)
+
+    def test_manual_checks_show_the_paths_needed_to_register_other_clients(
+        self,
+    ) -> None:
+        section = self.guide.partition("### Check a source checkout\n")[2]
+        blocks = re.findall(r"```(?:powershell|bash)\n(.*?)\n```", section, re.S)
+        for block in blocks[:2]:
+            self.assertLess(block.index("--check-client"), block.index("Command = "))
+            self.assertIn("Argument = ", block)
+        self.assertGreaterEqual(len(blocks), 2)
+        for source in (
+            self.guide,
+            self.site,
+            (self.root / "README.md").read_text(encoding="utf-8"),
+        ):
+            self.assertIn("#check-a-source-checkout", source)
+
+    def test_fresh_installs_skip_demo_media_and_history(self) -> None:
+        checkout = self.guide.partition("## Source checkout\n")[2].partition("\n## ")[0]
+        blocks = re.findall(
+            r'<code id="\w+-install-command">(.*?)</code>', self.site, re.S
+        )
+        self.assertEqual(len(blocks), 2)
+        for block in [checkout, *blocks]:
+            self.assertEqual(
+                re.findall(r"^[ \t]*(git .+)$", block, re.M),
+                [
+                    "git clone --depth 1 --filter=blob:none --sparse "
+                    "https://github.com/matrodrigs/shotcut-mcp.git",
+                    "git -C shotcut-mcp sparse-checkout set scripts shotcut_mcp",
+                ],
+            )
+
     def test_copyable_registration_commands_verify_the_exact_client_launch(
         self,
     ) -> None:
-        docs = Path(__file__).resolve().parents[1] / "docs"
-        guide = (docs / "installation.md").read_text(encoding="utf-8")
-        site = (docs / "index.html").read_text(encoding="utf-8")
         blocks = [
             block
-            for block in re.findall(r"```(?:powershell|bash)\n(.*?)\n```", guide, re.S)
+            for block in re.findall(
+                r"```(?:powershell|bash)\n(.*?)\n```", self.guide, re.S
+            )
             if " mcp add " in block
         ]
         self.assertEqual(len(blocks), 4)
         for platform in ("windows", "unix"):
             match = re.search(
-                rf'<code id="{platform}-install-command">(.*?)</code>', site, re.S
+                rf'<code id="{platform}-install-command">(.*?)</code>', self.site, re.S
             )
             self.assertIsNotNone(match)
             blocks.append(html.unescape(match.group(1)))
@@ -56,6 +101,8 @@ class InstallationCheckTests(unittest.TestCase):
                     block.index(" --check-client "), block.index(" mcp add ")
                 )
 
+
+class InstallationCheckTests(unittest.TestCase):
     def test_human_requires_a_check_and_keeps_mcp_stdout_clean(self) -> None:
         output = io.StringIO()
         with (

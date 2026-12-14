@@ -13,4 +13,27 @@ async page => {
       if (Math.abs(distance) > 1) throw new Error(`Installation text is off center by ${distance}px at ${width}px`);
     }
   }
+  const tabs = page.getByRole("tab");
+  const first = tabs.first();
+  if (await first.getAttribute("id") !== "tab-codex" || await first.getAttribute("aria-selected") !== "true") {
+    throw new Error("Codex must be the first and default installation tab");
+  }
+  await first.press("ArrowRight");
+  if (await tabs.nth(1).getAttribute("id") !== "tab-claude" || !await page.locator("#setup-claude").isVisible()) {
+    throw new Error("Claude Code must follow Codex in the installation tabs");
+  }
+  await first.click();
+  const setup = page.locator("#setup-codex");
+  if (!await setup.isVisible()) throw new Error("Codex setup is hidden");
+  if (await page.locator("#install details[open]").count()) throw new Error("Setup instructions start collapsed");
+  await setup.getByText("Install the plugin", { exact: true }).click();
+  await setup.locator("#codex-plugin-command").waitFor({ state: "visible" });
+  await setup.getByText("Manual setup", { exact: true }).click();
+  for (const platform of ["Windows", "macOS"]) {
+    const section = setup.locator("details[name='platforms']").filter({ hasText: platform });
+    await section.locator("summary").click();
+    await section.locator("code").waitFor({ state: "visible" });
+  }
+  await page.locator(".verify summary").click();
+  await page.locator(".verify blockquote").waitFor({ state: "visible" });
 }
