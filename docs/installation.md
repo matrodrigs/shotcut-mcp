@@ -141,9 +141,9 @@ From a source checkout, Claude Code can also use the checked-in `.mcp.json` as p
 
 Install Python and Shotcut first. The MCPB contains this server; it does not bundle Python or Shotcut. On Windows, `python --version` must find a supported Python; on macOS, use `python3 --version`. If Windows opens the Microsoft Store, follow [Python discovery](#python-discovery-on-windows) before installing. No repository clone or `pip install` is needed for this route.
 
-1. Download `shotcut-mcp-X.Y.Z.mcpb` from the [latest release](https://github.com/matrodrigs/shotcut-mcp/releases/latest).
-2. In Claude Desktop, open **Settings → Extensions → Advanced settings → Install Extension…** and select the package. Follow the installation prompts.
-3. Enable the extension and start a new conversation, then run the readiness check below.
+1. Use [Download .mcpb](https://matrodrigs.github.io/shotcut-mcp/#setup-desktop) or choose `shotcut-mcp-X.Y.Z.mcpb` from the [latest release](https://github.com/matrodrigs/shotcut-mcp/releases/latest).
+2. In Claude Desktop, open **Settings → Desktop app** and click **Manage** beside **Extensions**. Some versions show **Extensions** directly in Settings.
+3. Choose **Advanced settings → Install Extension…**, select the file and enable Shotcut MCP. Then [check your connection](#verify-the-installation).
 
 These controls follow the [official Claude Desktop extension guide](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop). Organizations can restrict custom extensions; use the administrator's deployment route when the installation control is unavailable. Other MCPB clients provide their own package installer.
 

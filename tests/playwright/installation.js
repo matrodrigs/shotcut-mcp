@@ -22,6 +22,11 @@ async page => {
   if (await tabs.nth(1).getAttribute("id") !== "tab-claude" || !await page.locator("#setup-claude").isVisible()) {
     throw new Error("Claude Code must follow Codex in the installation tabs");
   }
+  await tabs.nth(2).click();
+  const download = page.getByRole("link", { name: "Download .mcpb" });
+  if (!await download.isVisible() || !(await download.getAttribute("href")).endsWith(".mcpb")) {
+    throw new Error("Claude Desktop must link directly to the extension");
+  }
   await first.click();
   const setup = page.locator("#setup-codex");
   if (!await setup.isVisible()) throw new Error("Codex setup is hidden");

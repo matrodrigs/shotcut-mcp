@@ -135,11 +135,12 @@ jobs:
 
   record-metadata:
     name: Record published artifact metadata
-    needs: [release, publish-registry]
+    needs: release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+      pages: write
     env:
       RELEASE_TAG: ${{ needs.release.outputs.tag }}
       VERSION: ${{ needs.release.outputs.version }}
@@ -160,19 +161,24 @@ jobs:
           gh release download "$RELEASE_TAG" --pattern "${artifact}.sha256"
           sha256sum --check --strict "${artifact}.sha256"
 
-      - name: Update and validate server metadata
+      - name: Update and validate server metadata and website download
         run: |
           python scripts/prepare_server_json.py "$VERSION" "shotcut-mcp-${VERSION}.mcpb"
           python scripts/check_release.py
 
-      - name: Commit published metadata
+      - name: Commit published metadata and website download
         run: |
-          if git diff --quiet -- server.json; then
-            echo "server.json already records $RELEASE_TAG"
+          if git diff --quiet -- server.json docs/index.html; then
+            echo "Metadata and download link already record $RELEASE_TAG"
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add server.json
+          git add server.json docs/index.html
           git commit -m "chore(release): record published ${VERSION} artifact"
           git push origin HEAD:main
+
+      - name: Rebuild GitHub Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds" --silent

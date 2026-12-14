@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.build_release import validate_python_requirement  # noqa: E402
+from scripts.prepare_server_json import validate_download_link  # noqa: E402
 
 SERVER_SCRIPT = "scripts/shotcut_mcp_server.py"
 COMMON_PLUGIN_FIELDS = (
@@ -451,9 +452,11 @@ def main(arguments: list[str] | None = None) -> int:
     validate_compatibility_contracts(ROOT, runtime_compatibility_contract())
 
     package = server["packages"][0]
-    server_version = server["version"]
-    if f"/v{server_version}/" not in package["identifier"]:
-        raise RuntimeError("server.json release URL does not match its version")
+    validate_download_link(
+        (ROOT / "docs/index.html").read_text(encoding="utf-8"),
+        server["version"],
+        package["identifier"],
+    )
     if re.fullmatch(r"[0-9a-f]{64}", package.get("fileSha256", "")) is None:
         raise RuntimeError("server.json fileSha256 must be a lowercase SHA-256 digest")
     return 0

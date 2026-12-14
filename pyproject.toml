@@ -3,6 +3,7 @@ target-version = "py310"
 line-length = 88
 
 [tool.ruff.lint]
+external = ["V105"]
 select = ["B", "E", "F", "I", "PERF", "RUF", "SIM", "UP"]
 ignore = ["E501"]
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -13,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
 
-from scripts import check_ci
+from scripts import check_ci, prepare_server_json
 from scripts.build_release import ROOT, build_release, package_members, verify_bundle
 from scripts.check_release import (
     runtime_compatibility_contract,
@@ -451,6 +452,59 @@ class ReleaseBundleTests(unittest.TestCase):
 
 
 class SiteAssetTests(unittest.TestCase):
+    def test_release_updates_only_the_verified_desktop_download(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "docs").mkdir()
+            site = root / "docs/index.html"
+            metadata = root / "server.json"
+            shutil.copy2(ROOT / "server.json", metadata)
+            original = metadata.read_bytes()
+            previous = json.loads(original)["packages"][0]["identifier"]
+            (root / "manifest.json").write_text('{"version":"9.8.7"}', encoding="utf-8")
+            artifact = root / "shotcut-mcp-9.8.7.mcpb"
+            artifact.write_bytes(b"verified package")
+            link = f'<a id="download-mcpb" href="{previous}">Download .mcpb</a>'
+            releases = "https://github.com/matrodrigs/shotcut-mcp/releases"
+            fallback = f'<a href="{releases}/latest">Releases</a>'
+            with (
+                patch.object(prepare_server_json, "ROOT", root),
+                patch.object(
+                    sys, "argv", ["prepare_server_json.py", "v9.8.7", str(artifact)]
+                ),
+            ):
+                for broken in (
+                    "",
+                    link * 2,
+                    link.replace(previous, "other.mcpb"),
+                    f"<!-- {link} -->",
+                ):
+                    site.write_text(broken + fallback, encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, "download-mcpb"):
+                        prepare_server_json.main()
+                    self.assertEqual(metadata.read_bytes(), original)
+                    self.assertEqual(
+                        site.read_text(encoding="utf-8"), broken + fallback
+                    )
+
+                link = f"<a href='{previous}' class='primary' id='download-mcpb'>Get it</a>"
+                fallback = f'\n<a href="{previous}">Archive</a>' + fallback
+                site.write_text(link + fallback, encoding="utf-8")
+                self.assertEqual(prepare_server_json.main(), 0)
+                published = json.loads(metadata.read_bytes())
+                self.assertEqual(published["version"], "9.8.7")
+                package = published["packages"][0]
+                url = f"{releases}/download/v9.8.7/{artifact.name}"
+                self.assertEqual(package["identifier"], url)
+                self.assertEqual(
+                    package["fileSha256"],
+                    hashlib.sha256(artifact.read_bytes()).hexdigest(),
+                )
+                self.assertEqual(
+                    site.read_text(encoding="utf-8"),
+                    link.replace(previous, url) + fallback,
+                )
+
     def test_local_site_assets_and_anchor_targets_exist(self) -> None:
         ids: list[str] = []
         urls: list[str] = []
@@ -468,6 +522,7 @@ class SiteAssetTests(unittest.TestCase):
         with patch.object(references, "handle_starttag", record):
             references.feed((ROOT / "docs" / "index.html").read_text(encoding="utf-8"))
         self.assertEqual(len(ids), len(set(ids)), "Duplicate HTML ids")
+        self.assertIn("download-mcpb", ids)
         self.assertTrue(urls)
         for value in urls:
             url = urlsplit(value)
@@ -481,6 +536,19 @@ class SiteAssetTests(unittest.TestCase):
 
 
 class CiConfigurationTests(unittest.TestCase):
+    def test_download_follows_the_verified_release_independently_of_the_registry(
+        self,
+    ) -> None:
+        release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        job = release.split("\n  record-metadata:", 1)[1]
+        self.assertRegex(job, r"(?m)^    needs: release$")
+        self.assertLess(
+            job.index("sha256sum --check"), job.index("prepare_server_json.py")
+        )
+        self.assertLess(
+            job.index("git add server.json docs/index.html"), job.index("/pages/builds")
+        )
+
     def test_test_runner_isolates_its_render_state_from_other_runs(self) -> None:
         roots = []
 

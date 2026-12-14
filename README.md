@@ -22,7 +22,7 @@ You need **Python 3.10+**, **Shotcut** (recommended **26.11.15**, bundled MLT **
 | --- | --- |
 | Codex | [Install the plugin](https://matrodrigs.github.io/shotcut-mcp/#setup-codex) with two terminal commands. See [requirements and manual setup](docs/installation.md#codex). |
 | Claude Code | [Install from the marketplace](docs/installation.md#claude-code) and run `/reload-plugins`. |
-| Claude Desktop / MCPB-compatible client | Follow the [MCPB installation and update guide](docs/installation.md#claude-desktop-and-mcpb). |
+| Claude Desktop | [Get the .mcpb extension](https://matrodrigs.github.io/shotcut-mcp/#setup-desktop) and follow the [installation guide](docs/installation.md#claude-desktop-and-mcpb). |
 | Other MCP client | Configure a [local stdio server](docs/installation.md#other-mcp-clients). |
 
 For a source checkout, run both [installation checks](docs/installation.md#check-a-source-checkout) before registering the server.
