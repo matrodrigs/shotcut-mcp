@@ -6,6 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from shotcut_mcp.platform import shotcut_file_hash
+
 ASSETS = Path(__file__).resolve().parents[1] / "docs" / "assets"
 PHOTOS = {
     "launch": "s69-39525",
@@ -138,6 +140,22 @@ class SiteMediaTests(unittest.TestCase):
         for example in examples:
             self.assertNotIn("open", example)
 
+    def test_first_light_score_matches_the_editable_project(self) -> None:
+        score = ASSETS / "score.mp3"
+        with ZipFile(ASSETS / "first-light.zip") as bundle:
+            self.assertEqual(bundle.read(score.name), score.read_bytes())
+            project = ET.fromstring(bundle.read("first-light.mlt"))
+            producer = next(
+                p
+                for p in project.findall("producer")
+                if p.findtext("property[@name='resource']") == score.name
+            )
+            self.assertEqual(
+                producer.findtext("property[@name='shotcut:hash']"),
+                shotcut_file_hash(score),
+            )
+            self.assertIn(b"Capacete", bundle.read("credits.txt"))
+
     def test_first_light_uses_full_size_stills_on_the_site_and_in_shotcut(self) -> None:
         with ZipFile(ASSETS / "first-light.zip") as bundle:
             project = ET.fromstring(bundle.read("first-light.mlt"))
@@ -148,10 +166,6 @@ class SiteMediaTests(unittest.TestCase):
             resources = {
                 p.text for p in project.findall(".//property[@name='resource']")
             }
-            self.assertIn("score.mp3", resources)
-            self.assertEqual(
-                bundle.read("score.mp3"), (ASSETS / "score.mp3").read_bytes()
-            )
             for shot in PHOTOS:
                 with self.subTest(shot=shot):
                     self.assertIn(f"{shot}.jpg", resources)

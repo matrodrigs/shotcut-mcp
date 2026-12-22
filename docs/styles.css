@@ -187,7 +187,7 @@ button:not(.active) .alternate, button.active .i:first-child { display: none }
   .stills div::after { display: none }
 }
 .stills .current { outline: 2px solid var(--orange); outline-offset: -2px }
-.wave { background: #12373e url("./assets/wave.svg") 0 50% / 100% 96% no-repeat; border-radius: 5px }
+.wave { background: #12373e url("./assets/wave.svg?v=04839d3c") 0 50% / 100% 96% no-repeat; border-radius: 5px }
 .playhead { position: absolute; left: var(--position); top: 15px; bottom: -6px; width: 2px; margin-left: -1px; background: var(--orange) }
 .playhead::before {
   content: "";
