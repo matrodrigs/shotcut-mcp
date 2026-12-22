@@ -30,7 +30,8 @@ Place domain tests in the matching subpackage of `tests/`. Keep cross-domain tes
 ## Public changes
 
 - Keep handlers thin. Validate declared schemas before execution. Preserve tool names, existing requests, result shapes and documented imports. Prefer improving a focused tool to adding an alias.
-- Follow the [client contract checklist](CONTRIBUTING.md#changing-a-tool). Update the owning guide and [changelog](CHANGELOG.md) for user-visible changes. Keep each paragraph or list item on one logical line.
+- Follow the [client contract checklist](CONTRIBUTING.md#changing-a-tool). Update the owning guide for user-visible changes. Keep each paragraph or list item on one logical line.
+- Reserve [CHANGELOG.md](CHANGELOG.md) for user-visible changes to Shotcut MCP itself. Exclude website changes, including layout, demos and sample media. If a change affects both, document only the Shotcut MCP changes in the changelog.
 - New projects serialize for Shotcut 26.8.1 and MLT 7.41.0 (7.41.x family). For runtime pairs, adapters, tags or artifacts, follow [compatibility](CONTRIBUTING.md#runtime-compatibility) and [release checks](CONTRIBUTING.md#releasing). Keep `server.json` tied to the latest published artifact.
 
 ## Before finishing

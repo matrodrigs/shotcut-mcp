@@ -7,11 +7,6 @@
 - Add `--human` to `--check` or `--check-client` for a short installation summary and next steps. Both checks still return JSON by default.
 - Create an editable five-second title without source footage using the new starter prompt in the Codex plugin.
 
-### Changed
-
-- Center the website demo between the “How it works” heading and the workflow guide link and remove the caption below the player.
-- Give the First Light sample a new stereo soundtrack with a softer launch, radio signals, breathing and a footstep on the Moon.
-
 ## 2.1.0 (2026-12-12)
 
 ### Added
