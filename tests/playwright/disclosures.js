@@ -38,6 +38,18 @@ async page => {
   for (const width of [1920, 901, 390]) {
     await page.setViewportSize({ width, height: 1080 });
     await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const heading = await page.locator("#workflow h2").boundingBox();
+    const guide = await page.locator("#workflow .inline").boundingBox();
+    const demo = await page.locator("#workflow [data-demo]").boundingBox();
+    if (width === 390) {
+      if (demo.y < guide.y + guide.height || Math.abs(demo.x + (demo.width - width) / 2) > 1) {
+        throw new Error("Demo is not centered below the steps");
+      }
+    } else {
+      const above = demo.y - (heading.y + heading.height);
+      const below = guide.y - (demo.y + demo.height);
+      if (Math.abs(above - below) > 1) throw new Error(`Uneven demo spacing at ${width}px`);
+    }
     const [title, list] = await layout();
     const top = title.top - list.top;
     if (width === 390) {

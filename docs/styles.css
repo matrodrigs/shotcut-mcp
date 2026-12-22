@@ -31,7 +31,7 @@
 }
 * { box-sizing: border-box }
 ::selection { background: #ff946b; color: #101516 }
-body, h1, h2, h3, p, ol, figure, blockquote, pre, dd { margin: 0 }
+body, h1, h2, h3, p, ol, blockquote, pre, dd { margin: 0 }
 a { color: inherit; text-decoration: none; text-underline-offset: .22em }
 img, video { display: block; max-width: 100% }
 button, input { cursor: pointer; background: none; color: inherit; font: inherit; padding: 0; margin: 0; border: none }
@@ -262,18 +262,20 @@ h3, summary { letter-spacing: -.025em; font-size: clamp(1.12rem, 1.51vw, 1.49rem
 .inline { font-weight: 610; margin-top: 32px; letter-spacing: -.015em }
 .inline .i { width: 18px; height: 18px; color: var(--orange); stroke-width: 2.2 }
 .inline span { font: .8rem var(--mono); color: var(--copy); margin-left: 3px }
-#workflow { align-items: center }
 @media (min-width: 901px) {
+  #workflow > div { display: contents }
+  #workflow > div > * { grid-column: 1 }
+  .demo-poster { grid-area: 2 / 2; align-self: center }
   #faq h2 { align-self: start; margin-top: var(--faq-offset, 0) }
 }
-.steps { counter-reset: item; list-style-type: none; padding-left: 44px }
+.steps { counter-reset: item; list-style-type: none; padding-left: 44px; margin-bottom: 32px }
 .steps li { margin-top: 28px; position: relative }
 .steps li::before { counter-increment: item; content: counter(item,decimal-leading-zero); position: absolute; left: -44px; top: 3px; font: 500 .95rem var(--mono); color: var(--orange) }
 .steps p { margin-top: 6px }
-.steps + .inline { margin-left: 44px }
-.original [data-demo] { position: relative; display: block; border-radius: 12px; overflow: hidden }
-.original img { height: auto; aspect-ratio: 16/9; object-fit: cover }
-.original [data-demo] span {
+.steps + .inline { margin: 0 0 0 44px; justify-self: start }
+.demo-poster { position: relative; display: block; border-radius: 12px; overflow: hidden }
+.demo-poster img { height: auto; aspect-ratio: 16/9; object-fit: cover }
+.demo-poster span {
   display: grid;
   place-items: center;
   width: 60px;
@@ -286,11 +288,7 @@ h3, summary { letter-spacing: -.025em; font-size: clamp(1.12rem, 1.51vw, 1.49rem
   border-radius: 50%;
   transition: background .2s;
 }
-.original [data-demo] .i { width: 27px; height: 27px }
-figcaption > div { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; align-items: center; margin-top: 22px }
-figcaption b { font-size: 1.3rem; letter-spacing: -.03em }
-figcaption span { color: var(--copy); font: .8rem var(--mono) }
-.original p { font-size: .92rem; margin-top: 5px }
+.demo-poster .i { width: 27px; height: 27px }
 .example-copy p { margin-top: 22px }
 details { border-bottom: 1px solid var(--line) }
 summary { cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 18px; list-style: none; padding: 24px 0 }
@@ -346,7 +344,7 @@ dialog video { aspect-ratio: 16/9; width: 100% }
   .primary:hover { background-color: #ff9268 }
   #photo:hover { color: var(--paper); text-decoration: underline }
   .section p a:hover, .inline:hover { text-decoration: underline; text-decoration-thickness: 1.5px }
-  .original [data-demo]:hover span { background: var(--orange) }
+  .demo-poster:hover span { background: var(--orange) }
   .instructions .button:hover { background-color: #24363d }
   .codeblock .copy:hover { color: #ff875d }
 }
@@ -459,8 +457,6 @@ dialog video { aspect-ratio: 16/9; width: 100% }
   .steps { padding-left: 34px }
   .steps li::before { left: -34px; font-size: .8rem }
   .steps + .inline { margin-left: 34px }
-  figcaption span { font-size: .68rem }
-  .original p { font-size: .88rem }
   .prompt { flex-wrap: wrap; padding: 16px }
   .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 8px }
   .tabs a { font-size: .96rem }
