@@ -36,7 +36,11 @@ flowchart LR
     Document --> XML["infrastructure/mlt_xml.py<br>MLT properties, timing and resources"]
 ```
 
-The diagram follows runtime calls and worker launches. The graph below lists direct runtime imports relative to `shotcut_mcp`. Each row names a module followed by its dependencies.
+The diagram follows runtime calls and worker launches.
+
+## Runtime imports
+
+The graph lists direct runtime imports relative to `shotcut_mcp`. Each row names a module followed by its dependencies.
 
 ```text
 platform -> editing.project_snapshot, infrastructure.path_policy, infrastructure.processes, infrastructure.storage, media.analysis, protocol
@@ -67,7 +71,7 @@ rendering.render_jobs -> infrastructure.storage, protocol
 rendering.render_worker -> infrastructure.storage, platform, rendering.render_jobs
 ```
 
-Runtime modules may also import the shared `errors` module. Standard-library imports and imports guarded by `TYPE_CHECKING` are omitted. Tests verify this graph and reject runtime cycles.
+The table omits standard-library imports, package constants, type-only branches and the shared `errors` module. [Architecture tests](../tests/test_architecture.py) check direct dependencies and include `errors` when checking cycles. They also check the Python files shipped in the MCPB, including both launchers, for imports outside the package and the standard library.
 
 Use `shotcut_mcp.project` and `shotcut_mcp.platform` for their documented public imports. Import internal modules directly from their owning subpackages. Subpackage initializers stay empty so importing a package does not load unrelated modules.
 
