@@ -147,18 +147,22 @@ Network resources and unsafe consumer properties are denied by default. These va
 
 ## Transactional safety
 
+When editing an existing saved project, the server prepares the edit in memory before acquiring the write lock. It holds the lock through validation, backup and publication.
+
 ```mermaid
 flowchart LR
-    A["Inspect project"] --> B["Check revision and acquire lock"]
-    B --> C["Apply batch in memory"]
-    C --> D["Write temporary MLT XML"]
-    D --> E["Validate with Melt"]
-    E --> F["Recheck on-disk revision"]
-    F --> G["Create isolated backup"]
+    A["Load and check revision"] --> B["Apply batch in memory"]
+    B --> C["Acquire lock and recheck revision"]
+    C --> D["Stage sibling file and validate with Melt"]
+    D --> E["Recheck revision"]
+    E --> F["Create isolated backup"]
+    F --> G["Recheck revision"]
     G --> H["Atomic replace"]
 ```
 
-Revisions use SHA-256 and edits acquire a per-project `.shotcut-mcp.lock`. The 20 most recent backups are retained in an isolated project namespace. Use `list_project_backups` and `restore_project_backup` for recovery.
+Revisions use SHA-256 and edits acquire a per-project `.shotcut-mcp.lock`. Even an explicitly forced edit must still match the revision it loaded when it publishes. If a new project's destination was initially absent, creation refuses to replace a file that appears there during preparation.
+
+The 20 most recent backups are retained in an isolated project namespace. Use `list_project_backups` and `restore_project_backup` for recovery.
 
 Existing preview and render destinations are rechecked for concurrent changes before atomic promotion. Render snapshot ownership is described under [rendering](#rendering); startup failures are covered in [troubleshooting](installation.md#troubleshooting-and-recovery).
 
