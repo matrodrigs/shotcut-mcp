@@ -179,7 +179,14 @@ class ReleaseBundleTests(unittest.TestCase):
         )
 
     def test_checked_in_tool_contracts_match_the_runtime_projection(self) -> None:
-        validate_tool_contracts(ROOT, runtime_tool_entries())
+        entries = runtime_tool_entries()
+        validate_tool_contracts(ROOT, entries)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "docs").mkdir()
+            for path in ("manifest.json", "docs/index.html"):
+                shutil.copyfile(ROOT / path, root / path)
+            self.assertEqual(sync_tool_contracts(root, entries), ())
 
     def test_packaged_worker_keeps_bounded_import_failure_diagnostics(self) -> None:
         with tempfile.TemporaryDirectory(prefix="worker bundle space ") as directory:
@@ -213,7 +220,6 @@ class ReleaseBundleTests(unittest.TestCase):
             self.assertIn(
                 "bootstrap failure sentinel", diagnostic.read_text(encoding="utf-8")
             )
-        self.assertEqual(sync_tool_contracts(ROOT, runtime_tool_entries()), ())
 
     def test_documented_compatibility_matches_the_runtime_contract(self) -> None:
         contract = runtime_compatibility_contract()
@@ -257,7 +263,8 @@ class ReleaseBundleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "docs").mkdir()
-            (root / "manifest.json").write_text(
+            manifest_path = root / "manifest.json"
+            manifest_path.write_text(
                 json.dumps(
                     {
                         "name": "fixture",
@@ -279,28 +286,24 @@ class ReleaseBundleTests(unittest.TestCase):
             )
             reference_path = root / "docs" / "reference.md"
             reference_path.write_text(reference, encoding="utf-8")
-            (root / "docs" / "index.html").write_text(
-                "See all 1 MCP tools\n",
-                encoding="utf-8",
-            )
-
+            site_path = root / "docs/index.html"
+            site_path.write_text("See all 1 MCP tools\n", encoding="utf-8")
+            before = {
+                p: p.read_bytes() for p in (manifest_path, site_path, reference_path)
+            }
             with self.assertRaisesRegex(RuntimeError, "order_changed=True"):
                 validate_tool_contracts(root, entries)
+            for path, original in before.items():
+                self.assertEqual(path.read_bytes(), original, path)
 
             changed = sync_tool_contracts(root, entries)
 
-            self.assertEqual(
-                changed,
-                (root / "manifest.json", root / "docs" / "index.html"),
-            )
-            manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(changed, (manifest_path, site_path))
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             self.assertEqual(manifest["tools"], entries)
             self.assertIs(manifest["tools_generated"], False)
             self.assertEqual(reference_path.read_text(encoding="utf-8"), reference)
-            self.assertIn(
-                "See all 2 MCP tools",
-                (root / "docs" / "index.html").read_text(encoding="utf-8"),
-            )
+            self.assertIn("See all 2 MCP tools", site_path.read_text(encoding="utf-8"))
             validate_tool_contracts(root, entries)
             self.assertEqual(sync_tool_contracts(root, entries), ())
 
