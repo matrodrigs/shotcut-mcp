@@ -16,6 +16,8 @@ Use the interpreter verified by the [installation check](docs/installation.md#ch
 
 The shared runner checks types, formatting, dead code, tests, and release contracts. On Windows it uses a temporary drive alias to exercise canonical paths. Real Shotcut integration is opt-in locally and required by CI; use temporary media and outputs.
 
+Git checks out Python files and hooks with LF on every platform. Ruff formats Python at 88 columns with LF. After updating an existing checkout, use `git ls-files --eol -- '*.py' '.githooks/*'` to identify stale CRLF copies, even if Git reports a clean tree. Save only the affected files with LF and review the diff. Leave media, XML and compatibility fixtures untouched.
+
 Group tests under `tests/contracts/`, `tests/editing/`, `tests/infrastructure/`, `tests/media/` or `tests/rendering/`. Keep checks that span the server, packaging or compatibility at the root of `tests/`. Include `__init__.py` in each test package so `unittest` discovers nested suites. To run a single domain from the repository root, use `python -B -m unittest discover -s tests/editing -t . -v`.
 
 Tests should exercise public interfaces and observable outcomes. Name them for the domain seam they cover, and add a failing regression test before each bug fix. Static website checks verify local assets and anchor targets; CSS source snippets do not establish rendered layout behavior.
