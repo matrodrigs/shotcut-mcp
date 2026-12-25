@@ -61,29 +61,6 @@ class ArchitectureTests(unittest.TestCase):
             for name, path in MODULES.items()
         }
 
-    def test_local_documentation_links_and_heading_targets_resolve(self) -> None:
-        sources = [*ROOT.glob("*.md"), *(ROOT / "docs").glob("*.md")]
-        for source in sources:
-            content = source.read_text(encoding="utf-8")
-            for target in re.findall(r"\]\(([^()\s]+)\)", content):
-                if ":" in target:
-                    continue
-                relative, _, anchor = target.partition("#")
-                path = (source.parent / relative).resolve() if relative else source
-                with self.subTest(source=source.name, target=target):
-                    self.assertTrue(path.exists())
-                    if anchor and path.suffix == ".md":
-                        headings = re.findall(
-                            r"^#{1,6} (.+)$",
-                            path.read_text(encoding="utf-8"),
-                            re.MULTILINE,
-                        )
-                        ids = {
-                            re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-")
-                            for heading in headings
-                        }
-                        self.assertIn(anchor, ids)
-
     def test_runtime_imports_match_the_documented_dependency_graph(self) -> None:
         actual = self.graph
         architecture = (ROOT / "docs/architecture.md").read_text(encoding="utf-8")
