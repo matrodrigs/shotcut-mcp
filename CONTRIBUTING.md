@@ -22,6 +22,8 @@ Group tests under `tests/contracts/`, `tests/editing/`, `tests/infrastructure/`,
 
 Tests should exercise public interfaces and observable outcomes. Name them for the domain seam they cover, and add a failing regression test before each bug fix. Static website checks verify local assets and anchor targets; CSS source snippets do not establish rendered layout behavior.
 
+For workflow changes, review the Actions run for the exact commit. Compare its platform and runtime jobs with the [coverage table](docs/installation.md#requirements). Check that the shared runner still covers the hook, CI and release, and that `CI gate` requires successful test, quality and integration jobs. When changing publication, verify the downloaded artifact before recording its metadata and keep that step independent of Registry publication.
+
 The [real integration command](AGENTS.md#before-finishing) discovers the main workflow, timeline, preview and rendering suites. On macOS or Linux use `SHOTCUT_MCP_INTEGRATION=1 python -B -m unittest discover -s tests -t . -p 'test_*integration.py' -v`. The versioned pre-push hook runs the ordinary checks. Its interpreter must have the development dependencies installed.
 
 ## Changing a tool

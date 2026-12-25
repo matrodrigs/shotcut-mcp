@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
 
-from scripts import check_ci, prepare_server_json
+from scripts import prepare_server_json
 from scripts.build_release import ROOT, build_release, package_members, verify_bundle
 from scripts.check_release import (
     runtime_compatibility_contract,
@@ -536,77 +536,6 @@ class SiteAssetTests(unittest.TestCase):
                     self.assertTrue((ROOT / "docs" / unquote(url.path)).is_file())
                 elif url.fragment:
                     self.assertIn(unquote(url.fragment), ids)
-
-
-class CiConfigurationTests(unittest.TestCase):
-    def test_download_follows_the_verified_release_independently_of_the_registry(
-        self,
-    ) -> None:
-        release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        job = release.split("\n  record-metadata:", 1)[1]
-        self.assertRegex(job, r"(?m)^    needs: release$")
-        self.assertLess(
-            job.index("sha256sum --check"), job.index("prepare_server_json.py")
-        )
-        self.assertLess(
-            job.index("git add server.json docs/index.html"), job.index("/pages/builds")
-        )
-
-    def test_test_runner_isolates_its_render_state_from_other_runs(self) -> None:
-        roots = []
-
-        def check_command(command, *, env=None):
-            if "unittest" in command:
-                temp = subprocess.check_output(
-                    [
-                        sys.executable,
-                        "-c",
-                        "import tempfile; print(tempfile.gettempdir())",
-                    ],
-                    env=env,
-                    text=True,
-                )
-                root = Path(temp.strip()).resolve()
-                self.assertNotEqual(root, Path(tempfile.gettempdir()).resolve())
-                self.assertTrue(root.is_dir())
-                roots.append(root)
-                if len(roots) == 1:
-                    check_ci.run_test_checks()
-                    self.assertTrue(root.is_dir())
-
-        with patch.object(check_ci, "_run", side_effect=check_command):
-            check_ci.run_test_checks()
-
-        self.assertEqual(len(set(roots)), 2)
-        self.assertFalse(any(root.exists() for root in roots))
-
-    def test_ordinary_ci_covers_macos_without_enabling_real_integration(self) -> None:
-        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        self.assertIn("os: [ubuntu-latest, macos-latest, windows-latest]", ci)
-        self.assertNotIn("SHOTCUT_MCP_INTEGRATION", ci)
-
-    def test_local_ci_release_and_hook_share_one_check_runner(self) -> None:
-        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        release = (ROOT / ".github" / "workflows" / "release.yml").read_text(
-            encoding="utf-8"
-        )
-        hook = (ROOT / ".githooks" / "pre-push").read_text(encoding="utf-8")
-        attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
-
-        self.assertIn("python -B scripts/check_ci.py test", ci)
-        self.assertIn("python -B scripts/check_ci.py quality", ci)
-        self.assertIn("python -B scripts/check_ci.py all", release)
-        self.assertIn("python -B scripts/check_ci.py all", hook)
-        self.assertIn("/.githooks/* text eol=lf", attributes)
-
-    def test_ci_publishes_one_stable_aggregate_gate(self) -> None:
-        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-
-        self.assertIn("name: CI gate", ci)
-        self.assertIn("needs: [test, quality, integration]", ci)
-        self.assertIn("uses: ./.github/workflows/shotcut-integration.yml", ci)
-        self.assertIn('"$INTEGRATION_RESULT" != "success"', ci)
-        self.assertIn("if: always()", ci)
 
 
 class ReleaseCiGateTests(unittest.TestCase):

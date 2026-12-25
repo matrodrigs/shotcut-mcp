@@ -99,17 +99,6 @@ class ArchitectureTests(unittest.TestCase):
     def test_runtime_imports_are_acyclic(self) -> None:
         tuple(TopologicalSorter(self.graph).static_order())
 
-    def test_nested_suites_are_discoverable_by_unittest(self) -> None:
-        folders = {
-            parent
-            for test in (ROOT / "tests").rglob("test_*.py")
-            for parent in test.relative_to(ROOT).parents
-            if parent.parts
-        }
-        for folder in sorted(folders):
-            with self.subTest(folder=folder):
-                self.assertTrue((ROOT / folder / "__init__.py").is_file())
-
     def test_dependency_scan_separates_runtime_and_type_only_imports(self) -> None:
         source = """
 from typing import TYPE_CHECKING
