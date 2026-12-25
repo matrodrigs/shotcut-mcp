@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from shotcut_mcp.contracts.result_schemas import OUTPUT_SCHEMAS
 from shotcut_mcp.project import plan_project_edit
 from shotcut_mcp.protocol import schema_errors
 from shotcut_mcp.server import ProtocolSession, handle_request, serve
@@ -111,6 +112,9 @@ class CatalogBudgetTests(unittest.TestCase):
                             break
                         params = {"cursor": page["result"]["nextCursor"]}
                 self.assertEqual(received, expected)
+                names = [tool["name"] for tool in received]
+                self.assertCountEqual(names, HANDLERS.keys())
+                self.assertCountEqual(names, OUTPUT_SCHEMAS.keys())
 
     def test_small_budget_negotiates_concise_instructions_and_reports_catalog_limit(
         self,
