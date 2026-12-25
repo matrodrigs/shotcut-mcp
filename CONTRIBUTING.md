@@ -14,17 +14,39 @@ python -B scripts/check_ci.py all
 
 Use the interpreter verified by the [installation check](docs/installation.md#check-a-source-checkout). On Windows, substitute `py -3` or its reported executable path if `python` is a Store alias.
 
-The shared runner checks types, formatting, dead code, tests, and release contracts. On Windows it uses a temporary drive alias to exercise canonical paths. Real Shotcut integration is opt-in locally and required by CI; use temporary media and outputs.
+The shared runner checks types, formatting, dead code, tests and release contracts. On Windows it uses a temporary drive alias to exercise canonical paths. The versioned pre-push hook runs the same checks with an interpreter that must have the development dependencies installed. Use `python -B scripts/check_ci.py quality` or `python -B scripts/check_ci.py test` for a focused run.
 
 Git checks out Python files and hooks with LF on every platform. Ruff formats Python at 88 columns with LF. After updating an existing checkout, use `git ls-files --eol -- '*.py' '.githooks/*'` to identify stale CRLF copies, even if Git reports a clean tree. Save only the affected files with LF and review the diff. Leave media, XML and compatibility fixtures untouched.
 
-Group tests under `tests/contracts/`, `tests/editing/`, `tests/infrastructure/`, `tests/media/` or `tests/rendering/`. Keep checks that span the server, packaging or compatibility at the root of `tests/`. Include `__init__.py` in each test package so `unittest` discovers nested suites. To run a single domain from the repository root, use `python -B -m unittest discover -s tests/editing -t . -v`.
+## Domain checks
 
-Tests should exercise public interfaces and observable outcomes. Name them for the domain seam they cover, and add a failing regression test before each bug fix. Static website checks verify local assets and anchor targets; CSS source snippets do not establish rendered layout behavior.
+Group tests under the matching subpackage of `tests/` and keep cross-domain checks at its root. Use importable `test_*.py` names and include `__init__.py` in each test package. For one domain run `python -B -m unittest discover -s tests/editing -t . -v` from the repository root.
+
+Exercise public interfaces and observable outcomes. Use synthetic data and temporary destinations. Keep ordinary tests independent of installed media tools. Static website checks cover local assets and anchor targets. Verify layout visually.
+
+| Area | What to verify |
+| --- | --- |
+| Timeline, subtitles and inspection | Plan, save, reopen and inspect a temporary project |
+| Track layout and transitions | Reorder tracks, reopen and check routing and clip ranges |
+| Producers, filters and markers | Verify shared clips, filter order, marker boundaries and unknown XML after reopening |
+| Project writes and recovery | Exercise revision conflicts, backup ownership and unchanged targets on failure |
+| Media, previews and subprocesses | Check decoded frames, audio and cancellation in real integration |
+| Rendering and delivery | Check completed, interrupted and replaced outputs through `render_status` |
+| Protocol and tools | Negotiate `tools/list`, request focused capabilities and exercise `tools/call` |
 
 For workflow changes, review the Actions run for the exact commit. Compare its platform and runtime jobs with the [coverage table](docs/installation.md#requirements). Check that the shared runner still covers the hook, CI and release, and that `CI gate` requires successful test, quality and integration jobs. When changing publication, verify the downloaded artifact before recording its metadata and keep that step independent of Registry publication.
 
-The [real integration command](AGENTS.md#before-finishing) discovers the main workflow, timeline, preview and rendering suites. On macOS or Linux use `SHOTCUT_MCP_INTEGRATION=1 python -B -m unittest discover -s tests -t . -p 'test_*integration.py' -v`. The versioned pre-push hook runs the ordinary checks. Its interpreter must have the development dependencies installed.
+## Real integration
+
+Follow the [integration criteria](AGENTS.md#before-finishing) for local changes. CI requires the Windows integration suite. Run it with temporary inputs and outputs from the repository root.
+
+```powershell
+$env:SHOTCUT_MCP_INTEGRATION = "1"
+try { py -3 -B -m unittest discover -s tests -t . -p "test_*integration.py" -v }
+finally { Remove-Item Env:SHOTCUT_MCP_INTEGRATION }
+```
+
+On macOS or Linux use `SHOTCUT_MCP_INTEGRATION=1 python -B -m unittest discover -s tests -t . -p 'test_*integration.py' -v`.
 
 ## Changing a tool
 
